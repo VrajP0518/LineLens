@@ -20,10 +20,11 @@
         return Number.isFinite(parsed) ? Math.max(0, (now - parsed) / 1000) : null;
     }
     function freshness(value, kind = "shared", now = Date.now()) {
-        const timestamp = value?.snapshot_at || value?.fetched_at || value?.generated_at || meta(value).generated_at;
+        const timestamp = value?.source_timestamp || value?.snapshot_at || value?.generated_at || meta(value).generated_at || value?.fetched_at;
         const age = ageSeconds(timestamp, now);
         const limit = FRESHNESS[kind] || FRESHNESS.shared;
         if (age === null) return { state: "unknown", age_seconds: null, max_age_seconds: limit, label: "Freshness unavailable" };
+        if (Date.parse(timestamp) > now + 60000) return { state: "unknown", age_seconds: null, max_age_seconds: limit, label: "Timestamp is in the future" };
         const state = age <= limit ? "current" : age <= limit * 2 ? "aging" : "stale";
         return { state, age_seconds: age, max_age_seconds: limit, label: state === "current" ? "Current" : state === "aging" ? "Aging" : "Stale" };
     }
@@ -75,8 +76,8 @@
         };
     }
     function americanImplied(price) {
-        const value = Number(price);
-        if (!Number.isFinite(value) || value === 0) return null;
+        const value = finiteNumber(price);
+        if (value === null || Math.abs(value) < 100) return null;
         return value > 0 ? 100 / (value + 100) : Math.abs(value) / (Math.abs(value) + 100);
     }
     function noVig(homePrice, awayPrice) {
@@ -86,23 +87,54 @@
         const total = home + away;
         return { home: home / total, away: away / total, overround: total - 1 };
     }
-    function edgeAssessment(game, snapshot) {
-        const side = String(game?.model_pick || game?.pick || "").toUpperCase() === String(game?.home || "").toUpperCase() ? "home" : "away";
-        const model = Number(game?.home_win_probability ?? game?.model_home_win);
-        const market = Number(snapshot?.[`market_implied_${side}`]);
-        const current = freshness(snapshot, "odds");
-        const valid = Number.isFinite(model) && Number.isFinite(market) && current.state !== "stale";
+    function finiteNumber(value) {
+        if ((typeof value !== "number" && typeof value !== "string") || String(value).trim() === "") return null;
+        const result = Number(value);
+        return Number.isFinite(result) ? result : null;
+    }
+    function probability(value) {
+        const number = finiteNumber(value);
+        return number !== null && number >= 0 && number <= 1 ? number : null;
+    }
+    function marketIdentityMatches(game, snapshot) {
+        if (!game || !snapshot || !game.home || !game.away || !game.sport) return false;
+        if (game.sport !== snapshot.sport || game.home !== snapshot.home || game.away !== snapshot.away) return false;
+        const instant = value => typeof value === 'string' && /T\d{2}:\d{2}.*(?:Z|[+-]\d{2}:\d{2})$/.test(value) ? Date.parse(value) : NaN;
+        const gameTime = instant(game.game_time || game.commence_time);
+        const marketTime = instant(snapshot.game_time || snapshot.commence_time);
+        const id = game.game_id || game.id;
+        const other = snapshot.game_id || snapshot.id;
+        if (id && other && String(id) === String(other)) {
+            return !Number.isFinite(gameTime) || !Number.isFinite(marketTime) || Math.abs(gameTime - marketTime) < 300000;
+        }
+        // Team/day alone cannot distinguish a doubleheader or consecutive-day games.
+        return Number.isFinite(gameTime) && Number.isFinite(marketTime) && Math.abs(gameTime - marketTime) < 300000;
+    }
+    function edgeAssessment(game, snapshot, now = Date.now()) {
+        const pick = String(game?.model_pick || game?.pick || "").toUpperCase();
+        const side = pick && pick === String(game?.home || "").toUpperCase() ? "home" : pick && pick === String(game?.away || "").toUpperCase() ? "away" : null;
+        const model = probability(game?.home_win_probability ?? game?.model_home_win);
+        const market = probability(snapshot?.[`market_implied_${side}`]);
+        const homeNoVig = probability(snapshot?.no_vig_home), awayNoVig = probability(snapshot?.no_vig_away);
+        const paired = homeNoVig !== null && awayNoVig !== null && Math.abs(homeNoVig + awayNoVig - 1) < .001;
+        const homeImplied = probability(snapshot?.market_implied_home), awayImplied = probability(snapshot?.market_implied_away);
+        const total = homeImplied !== null && awayImplied !== null ? homeImplied + awayImplied : 0;
+        const fair = paired ? (side === "home" ? homeNoVig : awayNoVig) : total > 0 && market !== null ? market / total : null;
+        const current = freshness(snapshot, "odds", now);
+        const kind = snapshot?.market_type || snapshot?.market || "moneyline";
+        const reason = !side ? "pick_missing" : model === null ? "model_probability_missing" : !marketIdentityMatches(game, snapshot) ? "event_mismatch" : game?.sport === "NFL" || !["moneyline", "h2h"].includes(kind) ? "market_mismatch" : market === null || fair === null ? "market_probability_missing" : !["current", "aging"].includes(current.state) || current.age_seconds >= FRESHNESS.odds ? "odds_stale_or_unknown" : null;
         return {
             schema_version: CONTRACT_VERSION,
             side,
-            model_probability: Number.isFinite(model) ? (side === "home" ? model : 1 - model) : null,
-            market_probability: Number.isFinite(market) ? (side === "home" ? market : 1 - market) : null,
-            edge: valid ? (side === "home" ? model : 1 - model) - (side === "home" ? market : 1 - market) : null,
+            model_probability: model !== null && side ? (side === "home" ? model : 1 - model) : null,
+            market_probability: market,
+            no_vig_probability: fair,
+            edge: reason ? null : (side === "home" ? model : 1 - model) - fair,
             freshness: current,
-            suppressed: !valid,
-            suppression_reason: !Number.isFinite(model) ? "model_probability_missing" : !Number.isFinite(market) ? "market_probability_missing" : current.state === "stale" ? "odds_stale" : null,
+            suppressed: Boolean(reason),
+            suppression_reason: reason,
         };
     }
 
-    window.LineLensContracts = { CONTRACT_VERSION, FRESHNESS, meta, freshness, envelope, feedHealth, americanImplied, noVig, edgeAssessment };
+    window.LineLensContracts = { CONTRACT_VERSION, FRESHNESS, meta, freshness, envelope, feedHealth, americanImplied, noVig, edgeAssessment, finiteNumber, probability, marketIdentityMatches };
 }());

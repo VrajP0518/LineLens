@@ -38,10 +38,14 @@
             const state = status(type);
             const situation = competition.situation;
             const gameTime = competition.date || event.date;
+            const overall = team => team.records?.find(record => record.type === 'total')?.summary;
+            const pregame = ['NBA', 'NFL'].includes(sport) && [2, 3].includes(event.season?.type)
+                && type.name === 'STATUS_SCHEDULED' && type.state === 'pre' && state === 'Scheduled'
+                ? { away: overall(away), home: overall(home), neutral: competition.neutralSite === true } : null;
             const score = side => state === 'Scheduled' || side.score == null || side.score === '' || !Number.isFinite(Number(side.score)) ? null : Number(side.score);
             return [{
                 sport, game_id: String(event.id || competition.id || ''),
-                game_time: gameTime, game_date: localDate(gameTime),
+                game_time: gameTime, game_date: localDate(gameTime), pregame,
                 status: state, status_detail: state === 'Scheduled' ? state : type.shortDetail || type.detail || state,
                 source: 'ESPN Scoreboard API', source_status: 'direct_live_fresh', source_type: 'live', fetched_at: fetchedAt,
                 away: away.team?.abbreviation, home: home.team?.abbreviation,

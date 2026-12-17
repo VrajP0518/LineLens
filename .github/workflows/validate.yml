@@ -48,6 +48,12 @@ jobs:
       - name: Check Python syntax
         run: python -m compileall src scripts
 
+      - name: Run decision contracts and loading regressions
+        run: npm run test:unit
+
+      - name: Run NFL, timezone, and local-server safety tests
+        run: npm run test:python
+
       - name: Check refresh contract
         run: npm run check:refresh
 
@@ -57,15 +63,16 @@ jobs:
       - name: Build static web bundle
         run: npm run build:web
 
-      - name: Install Chromium for UI checks
+      - name: Install browser for UI checks
         run: npx playwright install --with-deps chromium
 
-      - name: Check layouts, contrast, and live-score recovery
-        run: npm run test:ui
+      - name: Test layouts, recovery, and navigation
+        run: npx playwright test
 
-      - name: Save browser audit results
+      - name: Preserve UI failure evidence
         if: failure()
         uses: actions/upload-artifact@v6
         with:
-          name: browser-audit
-          path: artifacts/editorial-tests
+          name: browser-test-evidence
+          path: artifacts/editorial-tests/
+          retention-days: 7

@@ -1,4 +1,7 @@
 import unittest
+import csv
+import io
+import json
 from datetime import datetime, timezone
 from unittest.mock import patch
 from tempfile import TemporaryDirectory
@@ -57,6 +60,54 @@ class NFLCurrentTests(unittest.TestCase):
         self.assertEqual(build_payload(self.schedule, [row], self.now)['metadata']['published_predictions'], 1)
         row['home'] = 'SEA'
         self.assertEqual(build_payload(self.schedule, [row], self.now)['metadata']['published_predictions'], 0)
+
+    def test_malformed_row_does_not_drop_valid_games(self):
+        malformed = {**self.schedule[1], 'week': 'unknown'}
+        payload = build_payload([malformed, self.schedule[0]], [], self.now)
+        self.assertEqual(len(payload['games']), 1)
+        self.assertEqual(payload['metadata']['rejected_rows'], 1)
+
+    def test_conflicting_ids_are_excluded_and_exact_duplicates_collapse(self):
+        self.assertEqual(len(build_payload([self.schedule[0]] * 2, [], self.now)['games']),1)
+        conflict = {**self.schedule[0], 'home_team':'LA'}
+        payload = build_payload([*self.schedule, conflict], [], self.now)
+        self.assertEqual(len(payload['games']),1)
+        self.assertEqual(payload['metadata']['conflicting_game_ids'],['2026_01_NE_SEA'])
+
+    def test_unknown_partial_score_is_not_published_as_a_live_score(self):
+        row = {**self.schedule[1], 'home_score':'0', 'away_score':''}
+        game = build_payload([row], [], self.now)['games'][0]
+        self.assertIsNone(game['home_score'])
+        self.assertFalse(game['completed'])
+
+    def test_corrupt_cache_and_provider_outage_returns_unavailable(self):
+        with TemporaryDirectory() as directory:
+            output=Path(directory)/'nfl.json'
+            output.write_text('{bad',encoding='utf8')
+            with patch('scripts.refresh_nfl_current.urlopen',side_effect=TimeoutError) as fetch:
+                result=refresh(self.now,output,sleeper=lambda _:None)
+            self.assertEqual(fetch.call_count,3)
+            self.assertEqual(result['metadata']['source_status'],'unavailable')
+            self.assertEqual(result['metadata']['retry_count'],2)
+            self.assertNotIn('generated_at',result['metadata'])
+            self.assertEqual(json.loads(output.read_text()),result)
+
+    def test_retry_recovery_exports_new_data_atomically(self):
+        stream=io.StringIO()
+        writer=csv.DictWriter(stream,fieldnames=list(self.schedule[0]))
+        writer.writeheader()
+        writer.writerow(self.schedule[0])
+        with TemporaryDirectory() as directory:
+            output=Path(directory)/'nfl.json'
+            with patch('scripts.refresh_nfl_current.urlopen',side_effect=[TimeoutError,io.BytesIO(stream.getvalue().encode())]):
+                result=refresh(self.now,output,sleeper=lambda _:None)
+            self.assertEqual(result['metadata']['source_status'],'schedule_current')
+            self.assertEqual(result['metadata']['retry_count'],1)
+            self.assertEqual(list(Path(directory).glob('*.tmp')),[])
+            self.assertIn('window.__NFL_CURRENT__',output.with_suffix('.js').read_text())
+
+    def test_prediction_cannot_predate_features_and_invalid_metadata_rejects(self):
+        row = dict(id='2026_01_SF_LA', home='LA', away='SF', prediction_mode='current', publication_status='published', home_cover_probability=.55, spread_line=3.5, generated_at='2026-09-10T18:00:00Z', feature_cutoff_at='2026-09-10T17:00:00Z', model_trained_at='2026-08-01T12:00:00Z', model_validation=dict(feature_policy_version=2, review_status='approved', features=['spread_line','home_pf_l5']))
         row['home'] = 'LA'
         row['feature_cutoff_at'] = '2026-09-10T19:00:00Z'
         self.assertEqual(build_payload(self.schedule, [row], self.now)['metadata']['published_predictions'], 0)

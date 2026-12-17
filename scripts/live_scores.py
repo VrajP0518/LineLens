@@ -725,9 +725,8 @@ def game_from_espn_event(
     if sport == "MLB":
         prediction = find_mlb_prediction(event_id, game_date, away, home, mlb_predictions)
         model = model_payload(prediction)
-    elif sport == "NFL":
-        prediction = find_nfl_prediction(event_id, game_date, away, home, nfl_predictions)
-        model = nfl_model_payload(prediction)
+    elif sport in {"NFL", "NBA"}:
+        model = no_model_payload("Win estimates are computed from pregame records in the client")
     elif sport == "WNBA":
         prediction = find_wnba_prediction(event_id, game_date, away, home, wnba_predictions)
         model = model_payload(prediction)
@@ -796,6 +795,19 @@ def game_from_espn_event(
                 "live_note": None if status == "In Progress" else ("ESPN scoreboard row; WNBA model joined when available." if sport == "WNBA" else "ESPN scoreboard row; no LineLens prediction model is applied."),
             }
         )
+
+    if sport in {"NBA", "NFL"}:
+        if status == "Scheduled":
+            row.update(away_score=None, home_score=None)
+        row["live_note"] = None
+        if (status_type.get("name") == "STATUS_SCHEDULED" and status_state == "pre"
+                and status == "Scheduled" and (event.get("season") or {}).get("type") in (2, 3)):
+            def overall(team):
+                return next((r.get("summary") for r in team.get("records") or []
+                             if r.get("type") == "total"), None)
+            row["pregame"] = {"away": overall(away_competitor), "home": overall(home_competitor),
+                              "neutral": competition.get("neutralSite") is True}
+            row["fetched_at"] = utc_now()
 
     recent_summary_date = datetime.now(LOCAL_TZ).date() - timedelta(days=1)
     if status in {"In Progress", "Final"} and parse_iso_date(game_date) >= recent_summary_date:

@@ -142,6 +142,9 @@ const state = {
         mlbFilter: "all",
         nflFilter: "all",
         homeSport: "MLB",
+        forecastDay: null,
+        forecastLeague: "all",
+        picksAdvanced: false,
         picksSport: "all",
         picksDate: null,
         picksStatus: "all",
@@ -240,10 +243,10 @@ const COMMAND_PALETTE_VIEWS = [
     { id: "foryou", label: "For You", detail: "Personalized updates and saved preferences", icon: "✦", keywords: "personal alerts" },
     { id: "notifications", label: "Notifications", detail: "Live and model alerts", icon: "◌", keywords: "alerts updates unread" },
     { id: "settings", label: "Settings & Data", detail: "Freshness, delivery, and app controls", icon: "⚙", keywords: "configuration refresh status sync" },
-    { id: "nfl", label: "NFL Board", detail: "Season and week spread predictions", icon: "NFL", keywords: "football spread" },
+    { id: "nfl", label: "NFL Board", detail: "Win forecasts, live scores and historical spreads", icon: "NFL", keywords: "football spread" },
     { id: "mlb", label: "MLB Board", detail: "Daily baseball predictions and live scores", icon: "MLB", keywords: "baseball games" },
     { id: "wnba", label: "WNBA Board", detail: "Predictions and live scoreboard", icon: "W", keywords: "basketball women" },
-    { id: "nba", label: "NBA Scoreboard", detail: "Live basketball scoreboard", icon: "NBA", keywords: "basketball live" },
+    { id: "nba", label: "NBA Board", detail: "Win forecasts and live basketball scores", icon: "NBA", keywords: "basketball live" },
     { id: "nhl", label: "NHL Scoreboard", detail: "Live hockey scoreboard", icon: "NHL", keywords: "hockey live" },
     { id: "soccer", label: "Soccer Scoreboard", detail: "Live international fixtures", icon: "⚽", keywords: "football world cup" },
     { id: "mlb-economics", label: "MLB Economics", detail: "Payroll, wins, and efficiency", icon: "$", keywords: "baseball payroll money efficiency" },
@@ -291,6 +294,11 @@ const REFRESH_COMMANDS = {
         label: "NFL Real Data",
         manual: "npm run refresh:nfl:real",
         description: "Rebuild/export the NFL real-data pipeline when source files are available.",
+    },
+    nfl_current: {
+        label: "NFL Schedule",
+        manual: "npm run refresh:nfl:current",
+        description: "Refresh current NFL fixtures without rebuilding the model.",
     },
     mlb_current: {
         label: "MLB Current Predictions",
@@ -581,11 +589,15 @@ function resolveNflPayload(payload) {
     return bundled;
 }
 
-async function fetchJson(url) {
+async function fetchJson(url, timeoutMs = 6000) {
     const separator = String(url).includes("?") ? "&" : "?";
-    const response = await fetch(`${url}${separator}v=${Date.now()}`, { cache: "no-store" });
-    if (!response.ok) throw new Error(`${url} returned ${response.status}`);
-    return response.json();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        const response = await fetch(`${url}${separator}v=${Date.now()}`, { cache: "no-store", signal: controller.signal });
+        if (!response.ok) throw new Error(`${url} returned ${response.status}`);
+        return await response.json();
+    } finally { clearTimeout(timer); }
 }
 
 function browserRefreshAvailable() {
@@ -617,11 +629,29 @@ function livePayloadAgeSeconds(payload) {
     if (!generatedAt) return Number.POSITIVE_INFINITY;
     const timestampValue = Date.parse(window.LineLensLive.timestamp(generatedAt) || "");
     if (!Number.isFinite(timestampValue)) return Number.POSITIVE_INFINITY;
+    if (timestampValue > Date.now() + 60000) return Number.POSITIVE_INFINITY;
     return Math.max(0, (Date.now() - timestampValue) / 1000);
 }
 
 function livePayloadIsFresh(payload, maxAgeSeconds = 180) {
     return livePayloadAgeSeconds(payload) <= maxAgeSeconds;
+}
+
+async function withReadDeadline(promise, timeoutMs = 6000) {
+    let timer;
+    try {
+        return await Promise.race([promise, new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Data read timed out')), timeoutMs);
+        })]);
+    } finally { clearTimeout(timer); }
+}
+
+function validDataPayload(kind, payload) {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
+    if (['nflCurrent','nfl','mlb','mlbBacktest','wnba','wnbaBacktest','live'].includes(kind)) {
+        return Array.isArray(payload.games) && payload.games.every(game => game && typeof game === 'object' && !Array.isArray(game));
+    }
+    return true;
 }
 
 async function loadOptional(kind, globals = [], options = {}) {
@@ -632,9 +662,9 @@ async function loadOptional(kind, globals = [], options = {}) {
             : (DATA_SOURCES[kind] || []);
         for (const url of tauriUrls) {
             try {
-                const raw = await tauriInvoke("read_data_export", { path: url });
+                const raw = await withReadDeadline(tauriInvoke("read_data_export", { path: url }));
                 const payload = typeof raw === "string" ? JSON.parse(raw) : raw;
-                if (payload) tauriCandidates.push(payload);
+                if (validDataPayload(kind, payload)) tauriCandidates.push(payload);
             } catch (_error) {
                 // Older installed builds may not expose the resource reader; use the static asset below.
             }
@@ -656,45 +686,49 @@ async function loadOptional(kind, globals = [], options = {}) {
     // path and fetch the newest export from the local bridge.
     if (!options.force && kind !== "live") {
         for (const name of globals) {
-            if (window[name]) return window[name];
+            if (validDataPayload(kind, window[name])) return window[name];
         }
     }
-    if (!options.force && kind === "live" && window.__LIVE_HEARTBEAT__) {
+    if (!options.force && kind === "live" && validDataPayload(kind, window.__LIVE_HEARTBEAT__)) {
         return window.__LIVE_HEARTBEAT__;
     }
     if (kind === "live" && (options.force || window.location.protocol !== "file:")) {
-        const candidates = [];
-        for (const url of DATA_SOURCES.live || []) {
+        const candidates = (await Promise.all((DATA_SOURCES.live || []).map(async url => {
             try {
                 const payload = await fetchJson(url);
-                if (payload) candidates.push(payload);
+                return validDataPayload(kind, payload) ? payload : null;
             } catch (_error) {
-                // Choose the newest available live export below.
+                return null;
             }
-        }
+        }))).filter(Boolean);
         if (candidates.length) {
             return candidates.sort((a, b) => {
                 const left = Date.parse(String(normalizeMeta(a).generated_at || "")) || 0;
                 const right = Date.parse(String(normalizeMeta(b).generated_at || "")) || 0;
                 return right - left;
-            })[0];
+                })[0];
         }
+        for (const name of globals) {
+            if (validDataPayload(kind, window[name])) return window[name];
+        }
+        return null;
     }
     if (!options.force && window.location.protocol === "file:") {
         for (const name of globals) {
-            if (window[name]) return window[name];
+            if (validDataPayload(kind, window[name])) return window[name];
         }
         return null;
     }
     for (const url of DATA_SOURCES[kind] || []) {
         try {
-            return await fetchJson(url);
+            const payload = await fetchJson(url);
+            if (validDataPayload(kind, payload)) return payload;
         } catch (_error) {
             // Try the next source. The UI renders clean missing states.
         }
     }
     for (const name of globals) {
-        if (window[name]) return window[name];
+        if (validDataPayload(kind, window[name])) return window[name];
     }
     return null;
 }
@@ -748,12 +782,14 @@ const DATA_GLOBALS = {
 
 const dataLoadPromises = new Map();
 const loadedDataKinds = new Set();
+const dataLoadVersions = new Map();
+const routeLoadStates = new Map();
 
 function applyDataPayload(kind, payload) {
     if (!payload) return;
     if (kind === "nflCurrent") state.nflCurrent = payload;
     const directTargets = {
-        app: "app", teams: "teamPayload", report: "report", modelComparison: "modelComparison",
+        app: "app", teams: "teamPayload", reports: "report", report: "report", modelComparison: "modelComparison",
         wnbaModelComparison: "wnbaModelComparison", moltresCard: "moltresCard", featureSummary: "featureSummary",
         wnbaFeatureSummary: "wnbaFeatureSummary", wnbaCard: "wnbaCard", modelRegistry: "modelRegistry",
         modelUpdateStatus: "modelUpdateStatus", modelRecord: "modelRecord", strategyLab: "strategyLab", predictionLog: "predictionLog",
@@ -792,19 +828,22 @@ function applyDataPayload(kind, payload) {
 
 function loadDataKinds(kinds, options = {}) {
     const uniqueKinds = [...new Set(kinds)];
-    const key = `${options.force ? "force" : "normal"}:${uniqueKinds.join(",")}`;
-    if (!options.force && dataLoadPromises.has(key)) return dataLoadPromises.get(key);
-    const promise = Promise.all(uniqueKinds.map(async kind => [kind, await loadOptional(kind, DATA_GLOBALS[kind] || [], options)]))
-        .then(entries => {
-            entries.forEach(([kind, payload]) => {
+    return Promise.all(uniqueKinds.map(kind => {
+        const key = `${options.force ? "force" : "normal"}:${kind}`;
+        if (!options.force && dataLoadPromises.has(`force:${kind}`)) return dataLoadPromises.get(`force:${kind}`);
+        if (dataLoadPromises.has(key)) return dataLoadPromises.get(key);
+        const version = (dataLoadVersions.get(kind) || 0) + 1;
+        dataLoadVersions.set(kind, version);
+        const promise = loadOptional(kind, DATA_GLOBALS[kind] || [], options).then(payload => {
+            if (dataLoadVersions.get(kind) === version && payload) {
                 applyDataPayload(kind, payload);
-                if (payload) loadedDataKinds.add(kind);
-            });
-            teamIndex = buildTeamIndex();
-            return entries;
-        });
-    if (!options.force) dataLoadPromises.set(key, promise);
-    return promise;
+                loadedDataKinds.add(kind);
+            }
+            return [kind, payload];
+        }).finally(() => { if (dataLoadPromises.get(key) === promise) dataLoadPromises.delete(key); });
+        dataLoadPromises.set(key, promise);
+        return promise;
+    })).then(entries => { teamIndex = buildTeamIndex(); return entries; });
 }
 
 const DEFERRED_DATA_BY_VIEW = {
@@ -827,20 +866,33 @@ function scheduleDeferredData() {
     else window.setTimeout(run, 80);
 }
 
+function renderDataLoadStatus(view) {
+    const root = document.getElementById(`view-${view}`);
+    if (!root) return;
+    root.querySelector('.route-data-status')?.remove();
+    const status = routeLoadStates.get(view);
+    root.setAttribute('aria-busy', String(status === 'loading'));
+    if (!status) return;
+    root.insertAdjacentHTML('afterbegin', `<aside class="route-data-status" role="status"><span>${status === 'loading' ? 'Loading this page’s data… You can keep browsing.' : 'Some data could not be loaded. Available results are still shown.'}</span>${status === 'error' ? '<button type="button" class="btn btn--small" data-retry-view>Retry data</button>' : '<i aria-hidden="true"></i>'}</aside>`);
+}
+
 function ensureViewData(view) {
     const kinds = (DEFERRED_DATA_BY_VIEW[view] || []).filter(kind => !loadedDataKinds.has(kind));
     if (!kinds.length) return Promise.resolve();
-    let loadingScreenStarted = false;
+    routeLoadStates.set(view, 'loading');
     const loadingTimer = window.setTimeout(() => {
         if (state.selected.view !== view) return;
-        loadingScreenStarted = true;
-        startAppLoading("Updating data…", "", 34);
+        renderDataLoadStatus(view);
     }, 140);
     return loadDataKinds(kinds).then(() => {
+        if (kinds.some(kind => !loadedDataKinds.has(kind))) routeLoadStates.set(view, 'error');
+        else routeLoadStates.delete(view);
         if (state.selected.view === view) renderView(view);
-    }).catch(() => {}).finally(() => {
+    }).catch(() => {
+        routeLoadStates.set(view, 'error');
+        if (state.selected.view === view) renderDataLoadStatus(view);
+    }).finally(() => {
         window.clearTimeout(loadingTimer);
-        if (loadingScreenStarted) finishAppLoading();
     });
 }
 
@@ -956,6 +1008,8 @@ function loadSettings() {
     state.selected.mlbDate = null;
     state.selected.wnbaDate = null;
     state.selected.picksDate = null;
+    state.selected.forecastDay = null;
+    state.selected.forecastLeague = "all";
     state.selected.propsDate = null;
     state.selected.propsDateManual = false;
     state.selected.scoreboardDates = { NBA: null, NHL: null, SOCCER: null };
@@ -987,7 +1041,8 @@ function setBodyModes() {
 
 function loadTracker() {
     try {
-        state.tracker = JSON.parse(localStorage.getItem(TRACKER_KEY) || "[]");
+        const saved = JSON.parse(localStorage.getItem(TRACKER_KEY) || "[]");
+        state.tracker = Array.isArray(saved) ? saved.filter(row => row && typeof row === 'object' && !Array.isArray(row)) : [];
     } catch (_error) {
         state.tracker = [];
     }
@@ -1081,13 +1136,21 @@ function getTeamMeta(sport, code, display) {
     };
 }
 
+function bundledTeamLogo(sport, code) {
+    if (!["NBA", "NFL"].includes(sport) || !/^[a-z]{2,4}$/i.test(code)) return "";
+    const alias = { "NFL:LA": "LAR", "NFL:WAS": "WSH" };
+    const file = alias[`${sport}:${code}`] || code;
+    return `assets/teams/${sport.toLowerCase()}/${file.toLowerCase()}.png`;
+}
+
 function renderTeamLogo(sport, code, size = "sm", display) {
     const meta = getTeamMeta(sport, code, display);
+    const src = bundledTeamLogo(sport, code) || meta.logo_url;
     const alt = escapeHtml(`${meta.full_name} logo`);
     return `
         <span class="team-logo team-logo--${size}" style="--team-color:${meta.primary}">
-            <img src="${escapeHtml(meta.logo_url || "")}" alt="${alt}" loading="lazy" onerror="this.hidden=true; this.nextElementSibling.hidden=false;" />
-            <span ${meta.logo_url ? "hidden" : ""}>${escapeHtml(meta.abbreviation)}</span>
+            <img src="${escapeHtml(src || "")}" alt="${alt}" loading="lazy" onerror="this.hidden=true; this.nextElementSibling.hidden=false;" />
+            <span ${src ? "hidden" : ""}>${escapeHtml(meta.abbreviation)}</span>
         </span>
     `;
 }
@@ -1146,6 +1209,7 @@ function toggleWatchedGame(id) {
 }
 
 function getGameProbability(game, sport) {
+    if (game.winForecast) return game.winForecast.home;
     if (sport === "NFL") {
         return safeNumber(game.home_cover_probability ?? game.cover_probability ?? game.model_home_cover ?? game.model?.home_cover_probability ?? game.model?.cover_probability);
     }
@@ -1162,6 +1226,7 @@ function getConfidenceScore(game, sport) {
 }
 
 function getGamePick(game, sport) {
+    if (game.winForecast) return game.winForecast.pick;
     if (game.model_pick || game.model?.pick) return game.model_pick || game.model.pick;
     const probability = getGameProbability(game, sport);
     if (probability === null) return "-";
@@ -1201,7 +1266,7 @@ function formatConfidencePercent(game, sport) {
 }
 
 function confidenceClass(confidence) {
-    return `tag--${String(confidence || "pending").toLowerCase().replaceAll(" ", "-")}`;
+    return `tag--${String(confidence || "pending").toLowerCase().replace(/[^a-z0-9_-]/g, "-").slice(0,64)}`;
 }
 
 function confidenceTag(confidence) {
@@ -1210,11 +1275,37 @@ function confidenceTag(confidence) {
     return `<span class="tag ${confidenceClass(label)}">${escapeHtml(label)}</span>`;
 }
 
+function exportWatchlist() {
+    try {
+        const text=window.LineLensWatchlistTransfer.serialize(state.favorites);
+        const url=URL.createObjectURL(new Blob([text],{type:'application/json'}));
+        const link=document.createElement('a');
+        link.href=url;
+        link.download=`linelens-watchlist-${localDateIso()}.json`;
+        link.click();
+        setTimeout(()=>URL.revokeObjectURL(url),1000);
+        showToast('Watchlist exported. API keys and settings are not included.');
+    } catch (error) { showToast(error.message || 'Watchlist could not be exported.'); }
+}
+
+async function importWatchlist(file) {
+    if (!file) return;
+    try {
+        if (file.size > 1024 * 1024) throw Error('Watchlist file must be smaller than 1 MB.');
+        const incoming=window.LineLensWatchlistTransfer.parse(await file.text());
+        const merged=window.LineLensWatchlistTransfer.merge(state.favorites,incoming);
+        const added=merged.teams.length+merged.games.length-state.favorites.teams.length-state.favorites.games.length;
+        // A single storage write: a quota failure leaves memory and existing favorites unchanged.
+        localStorage.setItem(FAVORITES_KEY,JSON.stringify(merged));
+        state.favorites=merged;
+        renderAll();
+        showToast(`${added} saved item${added===1?'':'s'} added. Existing favorites were kept.`);
+    } catch (error) { showToast(error.message || 'Watchlist could not be imported. Existing favorites were kept.'); }
+}
+
 function getGameEdge(game, sport) {
-    const explicit = safeNumber(game.edge ?? game.model?.edge);
-    if (explicit !== null) return explicit;
-    const probability = getGameProbability(game, sport);
-    return probability === null ? null : Math.abs(probability - 0.5);
+    if (game.winForecast) return null;
+    return marketEdgeForGame(game, latestOddsForGame(game), sport);
 }
 
 function getLineMovementSummary(game, sport) {
@@ -1276,6 +1367,8 @@ function currentGames() {
 function liveGames() {
     return state.live.games
         .map(game => {
+            const winForecast = window.LineLensForecast.estimate(game);
+            if (winForecast) return { ...game, winForecast, model_name: "Record Log5" };
             const fresh = window.LineLensLive.fresh(game.fetched_at || normalizeMeta(state.live.payload).generated_at);
             return !fresh && isLiveSportGame(game)
                 ? { ...game, sport: game.sport || "MLB", status: "Cached", status_detail: "Cached score · awaiting live update", source_status: "stale" }
@@ -1313,7 +1406,7 @@ function soccerGames() {
 
 const SCOREBOARD_SPORTS = {
     SOCCER: { view: "soccer", navLabel: "Soccer", title: "World Cup scoreboard", eyebrow: "Soccer / World Cup", description: "Live international fixtures and final scores from the bundled real-data feed. Soccer has no LineLens prediction model.", accent: "#70e7c0", emptyTitle: "No World Cup games are available", emptyCopy: "No fixtures are loaded for this date. Refresh scores or choose another date." },
-    NBA: { view: "nba", navLabel: "NBA", title: "NBA scoreboard", eyebrow: "Basketball / NBA", description: "A clean courtside view of real live, upcoming, and final NBA games. No LineLens prediction model is applied.", accent: "#ff9a56", emptyTitle: "No NBA games are available", emptyCopy: "No fixtures are loaded for this date. Refresh scores or choose another date." },
+    NBA: { view: "nba", navLabel: "NBA", title: "NBA matchups", eyebrow: "Basketball / NBA", description: "Compare pregame win estimates, follow live scores and browse results.", accent: "#ff9a56", emptyTitle: "No NBA games are available", emptyCopy: "No fixtures are loaded for this date. Refresh scores or choose another date." },
     NHL: { view: "nhl", navLabel: "NHL", title: "NHL scoreboard", eyebrow: "Hockey / NHL", description: "Real NHL game status and scores, designed as a compact ice-level scoreboard. No LineLens prediction model is applied.", accent: "#72d8ff", emptyTitle: "No NHL games are available", emptyCopy: "No fixtures are loaded for this date. Refresh scores or choose another date." },
     WNBA: { view: "wnba", navLabel: "WNBA", title: "WNBA scoreboard", eyebrow: "Basketball / WNBA", description: "Real WNBA fixtures, team logos, live state, final scores, and LineLens winner probabilities when the required pregame inputs are available.", accent: "#ef8dff", emptyTitle: "No WNBA games are available", emptyCopy: "No fixtures are loaded for this date. Refresh scores or choose another date." },
 };
@@ -1580,7 +1673,9 @@ function applyDirectLivePayload(payload) {
     payload = window.LineLensLive.normalize(payload);
     const before = liveGames();
     const directGames = normalizeGames(payload).map(game => ({ ...game, source_type: "live" }));
-    const cachedGames = state.live.games.map(game => ({ ...game, fetched_at: game.fetched_at || window.LineLensLive.timestamp(normalizeMeta(state.live.payload).generated_at), source_type: game.source_type || "live" }));
+    const updated = new Set(directGames.filter(g => g.game_id && ["NBA", "NFL"].includes(g.sport))
+        .map(g => `${g.sport}:${g.game_id}`));
+    const cachedGames = state.live.games.filter(g => !updated.has(`${g.sport}:${g.game_id}`)).map(game => ({ ...game, fetched_at: game.fetched_at || window.LineLensLive.timestamp(normalizeMeta(state.live.payload).generated_at), source_type: game.source_type || "live" }));
     const predictionGames = currentGames().map(game => ({ ...game, source_type: "current" }));
     state.live.games = mergeCanonicalGameRows([...directGames, ...cachedGames, ...predictionGames]);
     state.live.payload = { ...payload, games: state.live.games };
@@ -1716,6 +1811,8 @@ function topEdges(limit = 5, options = {}) {
         state.mlbBacktest.games.length,
         state.wnbaBacktest.games.length,
         normalizeMeta(state.live.payload).generated_at || "",
+        normalizeMeta(state.odds).generated_at || "",
+        Math.floor(Date.now() / 60000),
         state.live.games.length,
     ].join("|");
     if (derivedCache.topEdgesKey === key && derivedCache.topEdges.has(limit)) return derivedCache.topEdges.get(limit);
@@ -2096,6 +2193,7 @@ function teamIdentityKey(sport, code, display) {
         "MLB:SDP": "SD",
         "MLB:SFN": "SF",
         "NFL:WSH": "WAS",
+        "NFL:LAR": "LA",
     };
     const normalizedCode = String(code || "").trim().toUpperCase();
     const rawValues = [aliases[`${sport}:${normalizedCode}`] || code, display].filter(Boolean).map(value => String(value).trim().toLowerCase());
@@ -2179,7 +2277,7 @@ function mergeCanonicalGameRows(rows) {
             Object.entries(row).forEach(([key, value]) => {
                 if (value === null || value === undefined || value === "") return;
                 // Unknown live fields must not inherit an old score, count or play.
-                if (merged.fetched_at && ["away_score", "home_score", "inning", "inning_state", "period", "clock", "balls", "strikes", "outs", "bases", "latest_play"].includes(key)) return;
+                if (merged.fetched_at && ["pregame", "away_score", "home_score", "inning", "inning_state", "period", "clock", "balls", "strikes", "outs", "bases", "latest_play"].includes(key)) return;
                 const isTimeField = ["game_time", "start_time", "commence_time", "kickoff", "first_pitch", "game_datetime", "scheduled_date"].includes(key);
                 const shouldFill = merged[key] === null || merged[key] === undefined || merged[key] === "";
                 const shouldUpgradeTime = isTimeField && hasGameClock(value) && !hasGameClock(merged[key]);
@@ -2223,21 +2321,8 @@ function oddsSnapshotsForGame(game) {
     const snapshots = Array.isArray(state.odds?.snapshots) ? state.odds.snapshots : [];
     const sport = game?.sport || "MLB";
     const sortNewest = rows => rows.sort((a, b) => String(b.snapshot_at || "").localeCompare(String(a.snapshot_at || "")));
-    const exact = snapshots.filter(row => row.sport === sport && sameGame(row, game));
-    if (exact.length) return sortNewest(exact);
-    // Providers can shift an event date by a timezone or reschedule it
-    // without changing the matchup. Accept one day only when unambiguous.
-    const targetDate = gameIsoDate(game);
-    const targetMs = Date.parse(`${targetDate}T00:00:00Z`);
-    if (!targetDate || !Number.isFinite(targetMs)) return [];
-    const nearby = snapshots.filter(row => {
-        if (row.sport !== sport || !teamsMatch(row, game)) return false;
-        const rowDate = gameIsoDate(row);
-        const rowMs = Date.parse(`${rowDate}T00:00:00Z`);
-        return rowDate && Number.isFinite(rowMs) && Math.abs(rowMs - targetMs) <= 86400000;
-    });
-    const nearbyDates = new Set(nearby.map(row => gameIsoDate(row)).filter(Boolean));
-    return nearbyDates.size === 1 ? sortNewest(nearby) : [];
+    return sortNewest(snapshots.filter(row => row.sport === sport && teamsMatch(row, game)
+        && window.LineLensContracts.marketIdentityMatches({ ...game, sport }, { ...row, home: game.home, away: game.away })));
 }
 
 function latestOddsForGame(game) {
@@ -2358,12 +2443,11 @@ function modelProbabilityForSide(game, side, sport = game?.sport || "MLB") {
 }
 
 function marketEdgeForGame(game, snapshot = latestOddsForGame(game), sport = game?.sport || "MLB") {
-    if (oddsFreshnessState(snapshot) === "stale") return null;
-    const side = marketSideForPick(game, sport);
-    const modelProbability = modelProbabilityForSide(game, side, sport);
-    const implied = marketNoVig(snapshot, side);
-    if (modelProbability === null || implied === null) return null;
-    return modelProbability - implied;
+    if (!snapshot || !teamsMatch(game, snapshot)) return null;
+    return window.LineLensContracts.edgeAssessment(
+        { ...game, sport, model_pick: getGamePick(game, sport), home_win_probability: getGameProbability(game, sport) },
+        { ...snapshot, home: game.home, away: game.away }
+    ).edge;
 }
 
 function oddsFreshness(snapshot) {
@@ -2382,6 +2466,7 @@ function oddsFreshnessState(snapshot) {
     if (!snapshot?.snapshot_at) return "missing";
     const ageMs = Date.now() - new Date(snapshot.snapshot_at).getTime();
     if (!Number.isFinite(ageMs)) return "unknown";
+    if (ageMs < -60000) return "unknown";
     const minutes = Math.max(0, ageMs / 60000);
     if (minutes < 15) return "current";
     if (minutes < 60) return "aging";
@@ -3525,7 +3610,7 @@ function switchView(view) {
         mlb: ["MLB", "Games"],
         "mlb-economics": ["MLB Economics", "payroll, wins, and efficiency"],
         soccer: ["Soccer", "Scores"],
-        nba: ["NBA", "Scores"],
+        nba: ["NBA", "Games and predictions"],
         nhl: ["NHL", "Scores"],
         wnba: ["WNBA", "Games and predictions"],
         models: ["Models", "Model comparison"],
@@ -3596,6 +3681,7 @@ function renderView(view = state.selected.view || "home") {
     applyRestraintCopy(view);
     renderedViews.add(view);
     armScrollReveals(view);
+    renderDataLoadStatus(view);
     window.LineLensUI?.animateView($(`#view-${view}`));
 }
 
@@ -4706,13 +4792,13 @@ function universalPickRows() {
     const rows = [
         ...state.mlb.games.map(game => ({ ...game, sport: "MLB", source_type: "current" })),
         ...state.wnba.games.map(game => ({ ...game, sport: "WNBA", source_type: "current" })),
-        ...liveGames().filter(game => ["MLB", "WNBA"].includes(game.sport)).map(game => ({ ...game, source_type: "live" })),
+        ...liveGames().filter(game => game.winForecast || ["MLB", "WNBA"].includes(game.sport)).map(game => ({ ...game, source_type: "live" })),
     ];
-    return mergeCanonicalGameRows(rows).filter(game => ["MLB", "WNBA"].includes(game.sport) && getGameProbability(game, game.sport) !== null && getGamePick(game, game.sport) !== "-");
+    return mergeCanonicalGameRows(rows).filter(game => game.winForecast || ["MLB", "WNBA"].includes(game.sport) && getGameProbability(game, game.sport) !== null && getGamePick(game, game.sport) !== "-");
 }
 
 function picksLifecycle(game) {
-    const live = liveGameFor(game) || game;
+    const live = game.winForecast ? game : liveGameFor(game) || game;
     if (isFinalSportGame(live)) return "final";
     if (isLiveSportGame(live)) return "live";
     return "upcoming";
@@ -4731,7 +4817,12 @@ function picksConsensus(game) {
     return { ...consensus, label, count, total, disagree };
 }
 
+function sportPickRows(rows) {
+    return state.selected.picksSport === "all" ? rows : rows.filter(game => game.sport === state.selected.picksSport);
+}
+
 function ensurePicksDate(rows = universalPickRows()) {
+    rows = sportPickRows(rows);
     const dates = uniqueSortedStrings(rows.map(gameIsoDate).filter(Boolean), "asc");
     if (!dates.length) return null;
     if (!dates.includes(state.selected.picksDate)) {
@@ -4742,7 +4833,7 @@ function ensurePicksDate(rows = universalPickRows()) {
 }
 
 function movePicksDate(delta) {
-    const dates = uniqueSortedStrings(universalPickRows().map(gameIsoDate).filter(Boolean), "asc");
+    const dates = uniqueSortedStrings(sportPickRows(universalPickRows()).map(gameIsoDate).filter(Boolean), "asc");
     const current = ensurePicksDate();
     const index = dates.indexOf(current);
     if (index === -1) return current;
@@ -4775,6 +4866,7 @@ function filteredPicksRows() {
         if (selected.picksStatus !== "all" && status !== selected.picksStatus) return false;
         if (selected.picksConfidence !== "all" && confidence !== selected.picksConfidence) return false;
         if (selected.picksModel !== "all" && model !== selected.picksModel) return false;
+        if (game.winForecast && ["best", "underdogs"].includes(selected.picksEdgeFilter)) return false;
         if (selected.picksEdgeFilter === "best") {
             const marketEdge = safeNumber(lineMovementSummary(game, game.sport).marketEdge);
             if (marketEdge === null || marketEdge < 0.05) return false;
@@ -5019,11 +5111,63 @@ function renderProps() {
 function renderPicksFilters(rows) {
     const models = uniqueSortedStrings(rows.map(game => game.model_name).filter(Boolean), "asc");
     const date = ensurePicksDate(rows);
+    const activeFilters = [state.selected.picksStatus !== "all", state.selected.picksConfidence !== "all",
+        state.selected.picksModel !== "all", state.selected.picksWatchlist, state.selected.picksDisagree,
+        state.selected.picksEdgeFilter !== "all"].filter(Boolean).length;
     const focusTabs = [["all", "All"], ["best", "Best Edge"], ["underdogs", "Underdogs"], ["favorites", "Favorites"]];
-    return `<section class="panel picks-filters"><div class="picks-focus-filter"><span class="eyebrow">Focus</span><div class="segmented-control">${focusTabs.map(([value, label]) => `<button type="button" data-picks-edge="${value}" class="${state.selected.picksEdgeFilter === value ? "is-active" : ""}">${label}</button>`).join("")}</div></div><div class="picks-filter-group"><span class="eyebrow">Sport</span><div class="segmented-control">${[["all", "All Sports"], ["MLB", "MLB"], ["WNBA", "WNBA"]].map(([value, label]) => `<button type="button" data-picks-sport="${value}" class="${state.selected.picksSport === value ? "is-active" : ""}">${label}</button>`).join("")}</div></div><label><span>Date</span><input id="picks-date-picker" type="date" value="${escapeHtml(date || "")}" /></label><div class="picks-date-nav"><button class="icon-btn" type="button" data-picks-shift="-1" aria-label="Previous picks date">‹</button><strong>${escapeHtml(date ? formatDate(date) : "No dates")}</strong><button class="icon-btn" type="button" data-picks-shift="1" aria-label="Next picks date">›</button></div><label><span>Status</span><select id="picks-status-filter"><option value="all">All states</option><option value="upcoming" ${state.selected.picksStatus === "upcoming" ? "selected" : ""}>Upcoming</option><option value="live" ${state.selected.picksStatus === "live" ? "selected" : ""}>Live</option><option value="final" ${state.selected.picksStatus === "final" ? "selected" : ""}>Final</option></select></label><label><span>Confidence</span><select id="picks-confidence-filter"><option value="all">All confidence</option>${["High", "Medium", "Low"].map(value => `<option value="${value}" ${state.selected.picksConfidence === value ? "selected" : ""}>${value}</option>`).join("")}</select></label><label><span>Model</span><select id="picks-model-filter"><option value="all">All models</option>${models.map(value => `<option value="${escapeHtml(value)}" ${state.selected.picksModel === value ? "selected" : ""}>${escapeHtml(modelIdentity(value).legend)}</option>`).join("")}</select></label><label><span>Sort</span><select id="picks-sort-select">${[["confidence", "Strongest confidence"], ["edge", "Model edge"], ["consensus", "Consensus"], ["time", "Game time"], ["watchlist", "Watchlist priority"]].map(([value, label]) => `<option value="${value}" ${state.selected.picksSort === value ? "selected" : ""}>${label}</option>`).join("")}</select></label><label class="picks-check"><input id="picks-watchlist-filter" type="checkbox" ${state.selected.picksWatchlist ? "checked" : ""} /><span>Watchlist only</span></label><label class="picks-check"><input id="picks-disagreement-filter" type="checkbox" ${state.selected.picksDisagree ? "checked" : ""} /><span>Models disagree</span></label></section>`;
+    return `<section class="panel picks-filters"><div class="picks-filter-group"><span class="eyebrow">Sport</span><div class="segmented-control">${[["all", "All Sports"], ["NBA", "NBA"], ["NFL", "NFL"], ["MLB", "MLB"], ["WNBA", "WNBA"]].map(([value, label]) => `<button type="button" data-picks-sport="${value}" class="${state.selected.picksSport === value ? "is-active" : ""}">${label}</button>`).join("")}</div></div><label><span>Date</span><input id="picks-date-picker" type="date" value="${escapeHtml(date || "")}" /></label><div class="picks-date-nav"><button class="icon-btn" type="button" data-picks-shift="-1" aria-label="Previous picks date">‹</button><strong>${escapeHtml(date ? formatDate(date) : "No dates")}</strong><button class="icon-btn" type="button" data-picks-shift="1" aria-label="Next picks date">›</button></div><button class="btn more-filters" type="button" data-picks-advanced aria-expanded="${state.selected.picksAdvanced}" aria-controls="picks-extra">${deskIcon("foryou")}Filters &amp; sort${activeFilters ? ` (${activeFilters})` : ""}</button>
+        <div id="picks-extra" ${state.selected.picksAdvanced ? "" : "hidden"}><div class="picks-focus-filter"><span class="eyebrow">Focus</span><div class="segmented-control">${focusTabs.map(([value, label]) => `<button type="button" data-picks-edge="${value}" class="${state.selected.picksEdgeFilter === value ? "is-active" : ""}">${label}</button>`).join("")}</div></div><label><span>Status</span><select id="picks-status-filter"><option value="all">All states</option><option value="upcoming" ${state.selected.picksStatus === "upcoming" ? "selected" : ""}>Upcoming</option><option value="live" ${state.selected.picksStatus === "live" ? "selected" : ""}>Live</option><option value="final" ${state.selected.picksStatus === "final" ? "selected" : ""}>Final</option></select></label><label><span>Confidence</span><select id="picks-confidence-filter"><option value="all">All confidence</option>${["High", "Medium", "Low"].map(value => `<option value="${value}" ${state.selected.picksConfidence === value ? "selected" : ""}>${value}</option>`).join("")}</select></label><label><span>Model</span><select id="picks-model-filter"><option value="all">All models</option>${models.map(value => `<option value="${escapeHtml(value)}" ${state.selected.picksModel === value ? "selected" : ""}>${escapeHtml(modelIdentity(value).legend)}</option>`).join("")}</select></label><label><span>Sort</span><select id="picks-sort-select">${[["confidence", "Strongest confidence"], ["edge", "Model edge"], ["consensus", "Consensus"], ["time", "Game time"], ["watchlist", "Watchlist priority"]].map(([value, label]) => `<option value="${value}" ${state.selected.picksSort === value ? "selected" : ""}>${label}</option>`).join("")}</select></label><label class="picks-check"><input id="picks-watchlist-filter" type="checkbox" ${state.selected.picksWatchlist ? "checked" : ""} /><span>Watchlist only</span></label><label class="picks-check"><input id="picks-disagreement-filter" type="checkbox" ${state.selected.picksDisagree ? "checked" : ""} /><span>Models disagree</span></label></div></section>`;
+}
+
+function deskIcon(name) {
+    return window.LineLensUI.icon(name);
+}
+
+function gameTeamMark(game, side) {
+    const code = String(game[side] || "");
+    const src = bundledTeamLogo(game.sport, code);
+    if (!src) return renderTeamLogo(game.sport, code, "sm", game[`${side}_display`]);
+    return `<span class="desk-mark" aria-hidden="true"><img src="${src}" alt="" width="36" height="36"
+        onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span hidden>${escapeHtml(code)}</span></span>`;
+}
+
+function renderWinForecast(game, detail = false) {
+    const { home, pick, priorGames, homeBase } = game.winForecast;
+    const homePct = Math.round(home * 1000) / 10;
+    const even = homePct === 50;
+    const watched = isWatchedGame(game);
+    const matchup = escapeHtml(`${game.away} at ${game.home}`);
+    const side = (key, percent) => `<div class="forecast-team ${percent > 50 ? "is-favored" : ""}">
+        ${gameTeamMark(game, key)}
+        <div class="forecast-name"><strong>${escapeHtml(game[`${key}_display`] || game[key])}</strong>
+            <span>${key === "home" ? "Home" : "Away"} &middot; ${escapeHtml(game.pregame[key])}</span></div>
+        <div class="forecast-chance"><b>${percent.toFixed(1)}%</b><div class="chance-track" aria-hidden="true"><i style="width:${percent.toFixed(1)}%"></i></div></div>
+    </div>`;
+    return `<article class="forecast-card" data-league="${game.sport}">
+        <header><span class="league-name">${deskIcon(game.sport.toLowerCase())}${game.sport}</span>
+            <time datetime="${escapeHtml(game.game_time)}">${detail ? `${escapeHtml(formatDateOnly(gameIsoDate(game), {month:"short",day:"numeric"}))} &middot; ${game.sport === "NFL" ? "Kickoff" : "Tipoff"} ` : ""}${escapeHtml(getGameTimeLabel(game))}</time>
+            ${detail ? "" : `<button class="save-match" type="button" aria-pressed="${watched}" aria-label="Watch ${matchup}"
+                title="${watched ? "Remove from watchlist" : "Add to watchlist"}" data-watch-game="${escapeHtml(gameFavoriteId(game))}">${deskIcon("star")}</button>`}
+        </header>
+        <div class="forecast-sides">${side("away", 100 - homePct)}${side("home", homePct)}</div>
+        <footer><span>${deskIcon("chart")}${even ? "Even matchup" : `<strong>${escapeHtml(pick)} to win</strong>`}</span>
+        ${detail ? "Model forecast" : `<button class="open-match" type="button" data-picks-open="${escapeHtml(gameKey(game))}" data-picks-sport="${game.sport}" aria-label="Details for ${matchup}">GameCast ${deskIcon("next")}</button>`}</footer>
+        ${detail ? `<section class="forecast-method">
+            <h3>How the forecast works</h3>
+            <dl>
+                <div><dt>Model</dt><dd>Log5 &middot; win probability</dd></div>
+                <div><dt>Starting record</dt><dd>${priorGames / 2} wins, ${priorGames / 2} losses</dd></div>
+                <div><dt>${game.pregame.neutral ? "Neutral site" : "Home advantage"}</dt><dd>${Math.round(homeBase * 100)}% with equal records</dd></div>
+            </dl>
+            <p>We add the starting record to each team’s season record to reduce early swings. Log5 compares their adjusted win rates and accounts for the venue.</p>
+            ${game.sport === "NFL" ? "<p>Ties count as half a win in the records. This forecast assumes a winner and excludes the point spread.</p>" : ""}
+            <p>This experimental estimate excludes injuries, lineups and betting odds. It has no verified performance record.</p>
+            <small>ESPN records updated ${escapeHtml(timestamp(game.fetched_at))}</small></section>` : ""}
+    </article>`;
 }
 
 function renderPickCard(game) {
+    if (game.winForecast) return renderWinForecast(game);
     const sport = game.sport;
     const consensus = picksConsensus(game);
     const status = picksLifecycle(game);
@@ -5048,7 +5192,7 @@ function picksBriefText(rows) {
     const record = summarizeRecordRows(yesterdayRows);
     const pending = getLogEntries().filter(row => ["MLB", "WNBA"].includes(row.sport) && String(row.model_result || row.result_status || "").toLowerCase() === "pending").length;
     const notes = ["MLB", "WNBA"].map(sport => `${sport}: ${refreshSportStatus(sport).used_cache ? "cached real export" : "fresh export"}`).join("; ");
-    return ["LineLens Daily Model Brief", `Date: ${today}`, `MLB picks: ${todayRows.filter(row => row.sport === "MLB").length}`, `WNBA picks: ${todayRows.filter(row => row.sport === "WNBA").length}`, `Best real pick: ${best ? `${getGamePick(best, best.sport)} in ${best.away} @ ${best.home} (${formatProbability(getConfidenceScore(best, best.sport))})` : "No current prediction"}`, `Strongest consensus: ${consensus}`, `Yesterday's record: ${record.wins}-${record.losses}${record.pushes ? `-${record.pushes}` : ""}`, `Pending predictions: ${pending}`, `Production models: MLB ${selectedModelEntry("MLB")?.model_name || "not selected"}; WNBA ${selectedModelEntry("WNBA")?.model_name || "not selected"}`, `Data notes: ${notes}`].join("\n");
+    return ["LineLens Daily Model Brief", `Date: ${today}`, ...["NBA", "NFL"].map(sport => `${sport} win forecasts: ${todayRows.filter(row => row.sport === sport).length}`), `MLB picks: ${todayRows.filter(row => row.sport === "MLB").length}`, `WNBA picks: ${todayRows.filter(row => row.sport === "WNBA").length}`, `Best real pick: ${best ? `${getGamePick(best, best.sport)} in ${best.away} @ ${best.home} (${formatProbability(getConfidenceScore(best, best.sport))})` : "No current prediction"}`, `Strongest consensus: ${consensus}`, `Yesterday's record: ${record.wins}-${record.losses}${record.pushes ? `-${record.pushes}` : ""}`, `Pending predictions: ${pending}`, `Production models: MLB ${selectedModelEntry("MLB")?.model_name || "not selected"}; WNBA ${selectedModelEntry("WNBA")?.model_name || "not selected"}`, `Data notes: ${notes}`].join("\n");
 }
 
 function copyPicksBrief() {
@@ -5061,7 +5205,7 @@ function renderPicks() {
     const rows = filteredPicksRows();
     const date = ensurePicksDate(allRows);
     const todayCount = allRows.filter(game => gameIsoDate(game) === localDateIso()).length;
-    $("#view-picks").innerHTML = `<section class="picks-shell"><section class="picks-page-header"><div><h2>Picks</h2><p>${escapeHtml(date ? formatDate(date) : "No date loaded")}</p></div><div class="report-actions"><span class="home-pick-count">${todayCount} today</span><button class="btn" type="button" data-copy-picks-brief>Copy summary</button></div></section>${renderPicksFilters(allRows)}<section class="picks-results"><header class="section-header"><h2>${rows.length} ${rows.length === 1 ? "pick" : "picks"}</h2></header><div class="universal-picks-grid">${rows.length ? rows.map(renderPickCard).join("") : emptyState("No matching picks", "Try another date or filter.")}</div></section></section>`;
+    $("#view-picks").innerHTML = `<section class="picks-shell"><section class="picks-page-header"><div><h2>Game picks</h2><p>${escapeHtml(date ? formatDateOnly(date, {weekday:"long",month:"long",day:"numeric"}) : "No date loaded")}</p></div><div class="report-actions"><span class="home-pick-count">${todayCount} today</span><button class="btn" type="button" data-copy-picks-brief>Copy summary</button></div></section>${renderPicksFilters(allRows)}<section class="picks-results"><header class="section-header"><h2>${rows.length} ${rows.length === 1 ? "pick" : "picks"}</h2></header><div class="universal-picks-grid">${rows.length ? rows.map(renderPickCard).join("") : emptyState("No matching picks", "Try another date or filter.")}</div></section></section>`;
 }
 
 function renderModelTrustCenterCompact() {
@@ -5157,13 +5301,34 @@ function homeFocusWatchingRows() {
 }
 
 function renderHomeFocusLive() {
-    const rows = homeFocusLiveRows();
-    return `<section class="panel home-focus-panel"><header class="section-header"><h2>Live games</h2></header>${rows.length ? `<div class="home-focus-live-list">${rows.map(game => `<article><div><span class="lifecycle-status lifecycle-status--live">LIVE</span><strong>${escapeHtml(game.away || "Away")} ${escapeHtml(String(game.away_score ?? "–"))} @ ${escapeHtml(game.home || "Home")} ${escapeHtml(String(game.home_score ?? "–"))}</strong><small>${escapeHtml(game.status_detail || game.inning_state || "Live")}</small></div><button class="btn btn--micro" type="button" data-open-gamecast="${escapeHtml(game.sport || "MLB")}" data-game-id="${escapeHtml(gameKey(game))}">Open</button></article>`).join("")}</div>` : emptyState(livePayloadIsFresh(state.live.payload) ? "No games live right now" : "Live scores unavailable", livePayloadIsFresh(state.live.payload) ? "Check the league boards for upcoming games and final scores." : "Check your connection, then refresh. Saved results are available on the league boards.") + `<button class="btn btn--micro" type="button" data-live-heartbeat-now>Refresh scores</button>`}</section>`;
+    const live = homeFocusLiveRows();
+    const finals = liveGames().filter(game => ["NBA", "NFL"].includes(game.sport) &&
+        isFinalSportGame(game) && game.home_score != null && game.away_score != null)
+        .sort((a, b) => gameTimestamp(b) - gameTimestamp(a));
+    const latest = finals[0] && gameIsoDate(finals[0]);
+    const rows = live.length ? live : finals.filter(game => gameIsoDate(game) === latest).slice(0, 4);
+    if (!rows.length) return "";
+    const scoreSide = (game, key) => {
+        const winning = Number(game[key + "_score"]) > Number(game[key === "home" ? "away_score" : "home_score"]);
+        return `<span class="desk-score-side ${winning ? "is-ahead" : ""}">${gameTeamMark(game, key)}<span>${escapeHtml(game[key])}</span><b>${escapeHtml(String(game[key + "_score"] ?? "–"))}</b></span>`;
+    };
+    return `<section class="desk-panel desk-scores"><header><h3>${live.length ? "Live now" : "Latest scores"}</h3>
+        <small>${live.length ? `${live.length} live` : escapeHtml(formatDateOnly(latest, { month: "short", day: "numeric" }))}</small></header>
+        ${rows.map(game => `<button class="desk-score" type="button" data-open-gamecast="${escapeHtml(game.sport)}" data-game-id="${escapeHtml(gameKey(game))}">
+            <span>${scoreSide(game, "away")}${scoreSide(game, "home")}</span>
+            <span class="desk-score-state">${escapeHtml(game.sport)}<strong>${live.length ? escapeHtml(game.status_detail || "Live") : "Final"}</strong></span>
+            ${deskIcon("next")}</button>`).join("")}</section>`;
 }
 
 function renderHomeFocusWatching() {
     const rows = homeFocusWatchingRows();
-    return `<section class="panel home-focus-panel"><header class="section-header"><h2>Watchlist</h2><button class="btn btn--micro" type="button" data-view-link="watchlist">View all</button></header>${rows.length ? `<div class="home-focus-watch-list">${rows.map(game => `<article><span>${escapeHtml(game.sport || "MLB")}</span><strong>${escapeHtml(game.away || "Away")} @ ${escapeHtml(game.home || "Home")}</strong><small>${escapeHtml(getGamePick(game, game.sport || "MLB"))} · ${escapeHtml(modelResultLabel(game))}</small><button class="btn btn--micro" type="button" data-open-gamecast="${escapeHtml(game.sport || "MLB")}" data-game-id="${escapeHtml(gameKey(game))}">Open</button></article>`).join("")}</div>` : emptyState("Watchlist is empty", "Star a team or matchup to add it here.")}</section>`;
+    return `<section class="desk-panel desk-watching"><header><h3>Watchlist</h3>
+        <button type="button" class="desk-link" data-view-link="watchlist">View all ${deskIcon("next")}</button></header>
+        ${rows.length ? rows.map(game => `<button class="saved-match" type="button" data-open-gamecast="${escapeHtml(game.sport)}" data-game-id="${escapeHtml(gameKey(game))}">
+            <strong>${escapeHtml(game.away)} @ ${escapeHtml(game.home)}</strong>
+            <span>${escapeHtml(formatDateOnly(gameIsoDate(game), {month:"short",day:"numeric"}))} &middot; ${escapeHtml(getGameTimeLabel(game))}</span>
+        </button>`).join("") : `<p>${deskIcon("star")}Star a matchup to follow it here.</p>`}
+        </section>`;
 }
 
 function renderHomeModelPulse() {
@@ -5176,40 +5341,56 @@ function renderHomeModelPulse() {
 }
 
 function renderHome() {
-    const top = homeTopEdges(6);
-    const best = top[0];
-    const today = new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
-    const picks = top.slice(1, 4);
-    const totalPicks = universalPickRows().filter(game => gameIsoDate(game) === localDateIso()).length;
-    const nflLatest = latestNflSeason();
-    const nflAvailableLatest = nflSeasons()[0];
-    const pickDate = best ? gameIsoDate(best.game) : null;
-    const boardLabel = pickDate && pickDate !== localDateIso()
-        ? `Saved board · ${gameDateDisplay(best.game, best.game.sport)}` : "Today's picks";
-    const leagues = [
-        ["MLB", "Baseball", "Games, odds & predictions", "baseball", "mlb"],
-        ["WNBA", "Basketball", "Games & player projections", "basketball", "wnba"],
-        ["NFL", "Football", "Schedules & spread models", "football", "nfl"],
-    ];
-    $("#view-home").innerHTML = `
-        <div class="home-focus-shell edition-home">
-            <header class="edition-dateline"><time datetime="${localDateIso()}">${escapeHtml(today)}</time><span>MLB / WNBA / NFL</span></header>
-            <section class="edition-hero" aria-labelledby="edition-title">
-                <div class="edition-hero__copy"><p class="edition-kicker">FOR THE LOVE OF THE GAME.</p><h2 id="edition-title">A closer look<br>at every <em>game.</em></h2><p class="edition-deck">The matchups. The markets. The numbers behind your next pick.</p><div class="edition-hero__actions"><button class="btn btn--primary" type="button" data-view-link="picks">Explore picks <span aria-hidden="true">↗</span></button><button class="edition-text-link" type="button" data-view-link="watchlist">Your watchlist <span aria-hidden="true">→</span></button></div><div class="edition-hero__foot"><span>Independent sports analysis</span><span>${totalPicks} picks dated today</span></div></div>
-                ${window.LineLensUI.sportsArtwork()}
-            </section>
-            <nav class="edition-leagues" aria-label="Browse sports">${leagues.map(([sport, name, description, asset, view], index) => `<button type="button" class="edition-league" data-view-link="${view}"><span class="edition-league__number">0${index + 1}</span><span><small>${sport}</small><strong>${name}</strong><span>${description}</span></span><img src="assets/editorial-${asset}.svg" alt="" width="80" height="80" /><b aria-hidden="true">↗</b></button>`).join("")}</nav>
-            <section class="home-focus-layout">
-                <div class="home-focus-main"><header class="edition-section-head"><div><p class="edition-kicker">THE BOARD</p><h2>${escapeHtml(boardLabel)}</h2></div><button class="edition-text-link" type="button" data-view-link="picks">All picks <span aria-hidden="true">→</span></button></header>
-                    ${pickDate && pickDate !== localDateIso() ? '<p class="edition-source-note">These are saved predictions, not current recommendations. Refresh data for today’s board.</p>' : ""}
-                    ${best ? homeFocusPickCard(best) : `<div class="edition-empty"><span class="edition-empty__number" aria-hidden="true">—</span><div><h3>No picks for today</h3><p>Today's predictions haven't arrived. Browse another date or check your data sources.</p><button class="edition-text-link" type="button" data-view-link="settings">Check data status →</button></div></div>`}
-                    ${picks.length ? `<div class="home-focus-picks">${picks.map(row => homeFocusPickCard(row)).join("")}</div>` : ""}
-                    <section class="edition-review"><div><p class="edition-kicker">AFTER THE FINAL WHISTLE</p><h2>Every pick has a record.</h2><p>See what won, what missed, and how the models performed.</p></div><button class="btn" type="button" data-view-link="record">View performance <span aria-hidden="true">↗</span></button></section>
+    const today = localDateIso();
+    const upcoming = universalPickRows().filter(game => gameIsoDate(game) >= today && picksLifecycle(game) === "upcoming")
+        .sort((a,b) => gameTimestamp(a) - gameTimestamp(b));
+    const dates = [...new Set([today, ...upcoming.map(gameIsoDate)])].sort();
+    const day = dates.includes(state.selected.forecastDay) ? state.selected.forecastDay : (upcoming.length ? gameIsoDate(upcoming[0]) : today);
+    const index = dates.indexOf(day);
+    const slate = upcoming.filter(game => gameIsoDate(game) === day);
+    const leagues = [...new Set(slate.map(game => game.sport))].sort();
+    const league = leagues.includes(state.selected.forecastLeague) ? state.selected.forecastLeague : "all";
+    const visible = slate.filter(game => league === "all" || league === game.sport);
+    const dateLabel = formatDateOnly(day, { weekday: "long", month: "long", day: "numeric" });
+    const dayTitle = day === today ? "Today" : formatDateOnly(day, {month:"short",day:"numeric"});
+    const dayButton = (target, label, icon) => `<button type="button" data-forecast-day="${target || ""}" aria-label="${label}" ${target ? "" : "disabled"}>${deskIcon(icon)}</button>`;
+    $("#view-home").innerHTML = `<div class="edition-home">
+        <header class="desk-heading">
+            <div><h2>Win forecasts</h2><div class="edition-dateline"><time datetime="${day}">${escapeHtml(dateLabel)}</time></div></div>
+            <div class="desk-actions">
+                <div class="desk-date" role="group" aria-label="Forecast dates">
+                    ${dayButton(dates[index - 1], "Previous forecast date", "prev")}
+                    <label>${deskIcon("calendar")}${escapeHtml(dayTitle)}
+                        <select id="forecast-date" aria-label="Choose forecast date">${dates.map(value => `<option value="${value}" ${value === day ? "selected" : ""}>${escapeHtml(formatDateOnly(value, {weekday:"short", month:"short",day:"numeric"}))}</option>`).join("")}</select></label>
+                    ${dayButton(dates[index + 1], "Next forecast date", "next")}
                 </div>
-                <aside class="home-focus-side" aria-label="Scores and your activity">${renderHomeFocusLive()}${renderHomeFocusWatching()}${renderHomeModelPulse()}</aside>
+                <button class="desk-refresh" type="button" aria-label="Refresh forecasts" title="Refresh forecasts" data-live-heartbeat-now>${deskIcon("refresh")}</button>
+            </div>
+        </header>
+        <div class="home-focus-layout desk-layout">
+            <section class="forecast-slate">
+                <div class="desk-filters"><div role="group" aria-label="Filter forecasts by league">
+                ${["all", ...leagues].map(sport => `<button type="button" aria-pressed="${league === sport}" data-forecast-league="${sport}">
+                    ${sport === "all" ? "All sports" : escapeHtml(sport)} <span>${sport === "all" ? slate.length : slate.filter(game => game.sport === sport).length}</span></button>`).join("")}</div>
+                    <button class="desk-link" type="button" data-view-link="picks" data-forecast-picks="${day}" data-league="${escapeHtml(league)}">Explore picks ${deskIcon("next")}</button>
+                </div>
+                ${visible.length ? `<div class="forecast-grid">${visible.map(renderPickCard).join("")}</div>` :
+                    `<div class="desk-panel desk-empty">${emptyState("No picks for today", "Refresh forecasts or browse the league schedules below.")}<button class="btn" type="button" data-live-heartbeat-now>Refresh forecasts</button></div>`}
+                ${visible.some(game => game.winForecast) ? `<p class="forecast-caption">NBA and NFL win estimates use season records and home advantage. GameCast shows how each estimate was calculated.</p>` : ""}
+                <section class="edition-review edition-hero">
+                    <div><h3>Model performance</h3><p>Review tracked picks and past results.</p><button class="desk-link" type="button" data-view-link="record">View performance ${deskIcon("next")}</button></div>
+                    ${window.LineLensUI.sportsArtwork()}
+                </section>
+                ${getLogEntries().some(row => String(row.game_date || "").slice(0,10) >= dateOffsetIso(-30)) ? renderHomeModelPulse() : ""}
             </section>
-            ${nflAvailableLatest && nflLatest && nflAvailableLatest !== nflLatest ? `<div class="home-source-strip" data-variant="warning"><strong>NFL data</strong><span>${nflAvailableLatest} has only a postseason supplement. Showing ${nflLatest}, the latest complete model season.</span><button class="btn btn--micro" data-view-link="nfl">Open NFL</button></div>` : ""}
-        </div>`;
+            <aside class="desk-rail" aria-label="Scores and saved games">
+                ${renderHomeFocusLive()}${renderHomeFocusWatching()}
+                <nav class="desk-panel desk-leagues" aria-label="Browse sports"><header><h3>Leagues</h3></header>
+                    ${["NBA","NFL","MLB","WNBA","NHL","Soccer"].map(sport => `<button type="button" data-view-link="${sport.toLowerCase()}">${deskIcon(sport.toLowerCase())}${sport}${deskIcon("next")}</button>`).join("")}
+                </nav>
+            </aside>
+        </div>
+    </div>`;
 }
 
 function statusTone(status) {
@@ -5541,19 +5722,30 @@ function renderNFL() {
     const today = localDateIso();
     const yesterday = dateOffsetIso(-1);
     const cutoff = Date.parse(meta.generated_at || "");
-    const stale = !Number.isFinite(cutoff) || Date.now() - cutoff > (meta.freshness_threshold_seconds || 21600) * 1000 || meta.source_status === "cached";
+    const stale = !Number.isFinite(cutoff) || cutoff > Date.now() + 60000 || Date.now() - cutoff > (meta.freshness_threshold_seconds || 21600) * 1000 || ['cached','unavailable','failed'].includes(meta.source_status);
     const games = (payload?.games || []).filter(game => game.game_date >= yesterday && game.game_date <= dateOffsetIso(7));
+    const espn = scoreboardGames("NFL").filter(game => game.game_date >= yesterday && game.game_date <= dateOffsetIso(7));
+    const matches = (a, b) => a.game_date === b.game_date && teamsMatch(a, b);
+    espn.forEach(row => {
+        if (!games.some(game => matches(row, game))) games.push({ ...row, completed: isFinalSportGame(row) });
+    });
+    games.sort((a, b) => Date.parse(a.game_time) - Date.parse(b.game_time));
     const days = [...new Set(games.map(game => game.game_date))];
-    $("#view-nfl").innerHTML = `<div class="nfl-current-shell"><header class="picks-page-header"><div><p class="edition-kicker">NFL / ${escapeHtml(String(meta.season || new Date().getFullYear()))}</p><h2>This week's football</h2><p>Kickoff times in your local timezone.</p></div><button class="btn" type="button" data-nfl-board="archive">Historical predictions →</button></header>
+    $("#view-nfl").innerHTML = `<div class="nfl-current-shell"><header class="picks-page-header"><div><p class="edition-kicker">NFL / ${escapeHtml(String(meta.season || new Date().getFullYear()))}</p><h2>NFL matchups</h2><p>This week &middot; Local kickoff times</p></div><div class="nfl-board-actions"><button class="btn" type="button" data-live-heartbeat-now>Refresh forecasts</button><button class="btn" type="button" data-nfl-refresh ${state.refreshRuntime.active ? 'disabled' : ''}>${state.refreshRuntime.command === 'nfl_current' ? 'Refreshing…' : 'Refresh schedule'}</button><button class="btn" type="button" data-nfl-board="archive">Historical predictions →</button></div></header>
         <div class="nfl-current-status"><span>${stale ? 'Cached schedule · refresh needed' : 'Schedule updated'} ${escapeHtml(timestamp(meta.generated_at) || '')}</span><span>Source: nflverse · not a live play-by-play feed</span></div>
-        <section class="nfl-prediction-notice"><strong>${meta.published_predictions ? `${meta.published_predictions} verified pregame predictions` : 'Pregame predictions need a model update'}</strong><p>${escapeHtml(meta.prediction_note || 'Current schedules load separately from historical predictions. No current prediction export is available.')}</p><details><summary>What needs to change?</summary><p>The legacy NFL model uses same-game player totals and has no reviewed pregame feature snapshot. Retrain with pregame-only features and a separate calibration period, then approve the holdout results before publishing. A prediction cannot be created after a game starts and counted as a pregame pick.</p></details></section>
+        <section class="nfl-prediction-notice"><strong>${espn.filter(game => game.winForecast).length} pregame win forecasts</strong><p>Outright winners based on team records and home advantage.</p></section>
         ${days.length ? days.map(day => `<section class="nfl-current-day"><header class="edition-section-head"><h2>${day === today ? 'Today' : day === yesterday ? 'Yesterday' : escapeHtml(calendarDateDisplay(day).weekday)} <small>${escapeHtml(calendarDateDisplay(day).monthDay)}</small></h2></header><div class="nfl-current-grid">${games.filter(game => game.game_date === day).map(game => {
+            const score = espn.find(row => matches(row, game));
+            if (score?.winForecast && !game.completed && Date.parse(game.game_time) > Date.now()) return renderWinForecast(score);
+            if (score && !game.completed && (isLiveSportGame(score) || isFinalSportGame(score))) {
+                return renderScoreboardCard(score, { navLabel: "NFL", accent: "#1657b9" });
+            }
             const kickoffPassed = Date.parse(game.game_time) <= Date.now();
             const displayGame = !game.completed && kickoffPassed && game.status === 'Scheduled' ? { ...game, status: 'Awaiting score update' } : game;
             const usable = !stale && game.publication_status === 'published';
             const probability = safeNumber(game.home_cover_probability);
             const market = safeNumber(game.reference_home_spread);
-            return `<article class="nfl-current-card"><header><span>${escapeHtml(displayGame.status)}</span><time datetime="${escapeHtml(game.game_time)}">${escapeHtml(getGameTimeLabel(game))}</time></header><div class="nfl-current-team">${renderTeamLogo('NFL', game.away, 'sm', game.away)}<strong>${escapeHtml(game.away)}</strong><b>${game.completed ? escapeHtml(String(game.away_score)) : '—'}</b></div><div class="nfl-current-team">${renderTeamLogo('NFL', game.home, 'sm', game.home)}<strong>${escapeHtml(game.home)}</strong><b>${game.completed ? escapeHtml(String(game.home_score)) : '—'}</b></div><p>${escapeHtml(game.venue || 'Venue unavailable')}${game.neutral_site ? ' · Neutral site' : ''}</p><div class="nfl-current-pick"><span>LineLens prediction</span><strong>${usable && probability !== null ? `${escapeHtml(game.model_pick)} · ${formatProbability(game.model_pick === game.home ? probability : 1-probability)}` : game.completed ? 'No verified pregame pick' : stale ? 'Waiting for fresh data' : 'Not published'}</strong></div><footer><small>${market === null ? 'Reference spread unavailable' : `Reference spread: ${escapeHtml(game.home)} ${market > 0 ? '+' : ''}${market}`} · not live odds</small></footer></article>`;
+            return `<article class="nfl-current-card"><header><span>${escapeHtml(displayGame.status)}</span><time datetime="${escapeHtml(game.game_time)}">${escapeHtml(getGameTimeLabel(game))}</time></header><div class="nfl-current-team">${renderTeamLogo('NFL', game.away, 'sm', game.away)}<strong>${escapeHtml(game.away)}</strong><b>${game.completed ? escapeHtml(String(game.away_score)) : '—'}</b></div><div class="nfl-current-team">${renderTeamLogo('NFL', game.home, 'sm', game.home)}<strong>${escapeHtml(game.home)}</strong><b>${game.completed ? escapeHtml(String(game.home_score)) : '—'}</b></div><p>${escapeHtml(game.venue || 'Venue unavailable')}${game.neutral_site ? ' · Neutral site' : ''}</p><div class="nfl-current-pick"><span>Spread prediction</span><strong>${usable && probability !== null ? `${escapeHtml(game.model_pick)} · ${formatProbability(game.model_pick === game.home ? probability : 1-probability)}` : game.completed ? 'No verified pregame pick' : stale ? 'Waiting for fresh data' : 'Not published'}</strong></div><footer><small>${market === null ? 'Reference spread unavailable' : `Reference spread: ${escapeHtml(game.home)} ${market > 0 ? '+' : ''}${market}`} · not live odds</small></footer></article>`;
         }).join('')}</div></section>`).join('') : emptyState('No current NFL schedule loaded', 'Refresh NFL data to load this week. Historical predictions are available separately.')}</div>`;
 }
 
@@ -6359,11 +6551,12 @@ function renderScoreboardTeam(game, side) {
     const display = game?.[`${side}_display`] || code;
     const logo = game?.[`${side}_logo`] || "";
     const team = getTeamMeta(game?.sport || "WNBA", code, display);
-    const image = logo || team.logo_url;
+    const image = bundledTeamLogo(game.sport, code) || logo || team.logo_url;
     return `<div class="scoreboard-game__team">${image ? `<span class="scoreboard-team-mark scoreboard-team-mark--image" style="--scoreboard-color:${scoreboardTeamColor(code)}"><img src="${escapeHtml(image)}" alt="${escapeHtml(team.full_name)} logo" loading="lazy" onerror="this.hidden=true; this.nextElementSibling.hidden=false;" /><i hidden>${escapeHtml(String(code).slice(0, 3).toUpperCase())}</i></span>` : renderTeamLogo(game?.sport || "WNBA", code, "sm", display)}<strong>${escapeHtml(display)}</strong></div>`;
 }
 
 function renderScoreboardCard(game, config) {
+    if (game.winForecast) return renderWinForecast(game);
     const stage = scoreboardStatus(game);
     const awayScore = safeNumber(game?.away_score);
     const homeScore = safeNumber(game?.home_score);
@@ -6390,9 +6583,10 @@ function renderScoreboardDesk(sport) {
     const mount = $(`#view-${config.view}`);
     if (!mount) return;
     mount.innerHTML = `<section class="scoreboard-shell" style="--scoreboard-accent:${escapeHtml(config.accent)}">
-        <section class="panel scoreboard-header"><div><p class="eyebrow">${escapeHtml(config.eyebrow)}</p><h2>${escapeHtml(config.title)} <span class="chip chip--soft">Scores only</span></h2><p class="muted">${escapeHtml(config.description)}</p></div><div class="scoreboard-header__meta"><strong>${games.length} loaded</strong><span>Feed: ${escapeHtml(sourceDate)}</span></div></section>
+        <section class="panel scoreboard-header"><div><h2>${escapeHtml(config.title)}</h2><p class="muted">${escapeHtml(selectedDate ? formatDateOnly(selectedDate, { weekday: "long", month:"long", day:"numeric" }) : config.eyebrow)} &middot; ${games.length} ${games.length === 1 ? "game" : "games"}</p></div>
+            <div class="scoreboard-header__meta"><button class="btn" type="button" data-live-heartbeat-now>${deskIcon("refresh")}Refresh ${normalized === "NBA" ? "forecasts" : "scores"}</button><span>Updated ${escapeHtml(sourceDate)}</span></div></section>
         <section class="panel game-date-calendar-panel">${renderGameDateCalendar({ sport: normalized, dates, selected: selectedDate, games: allGames, label: `${config.navLabel} game dates` })}</section>
-        <section class="panel scoreboard-board"><header class="section-header"><div><p class="eyebrow">${escapeHtml(config.navLabel)}</p><h3>Fixtures, live action, and results</h3></div><span class="scoreboard-source-pill">${livePayloadIsFresh(state.live.payload) ? "Scores current" : "Cached scores"}</span></header>${games.length ? `<div class="scoreboard-grid">${games.map(game => renderScoreboardCard(game, config)).join("")}</div>` : emptyState(config.emptyTitle, config.emptyCopy) + `<button class="btn" data-live-heartbeat-now>Refresh scores</button>`}</section>
+        <section class="panel scoreboard-board"><header class="section-header"><div><h3>${games.some(game => game.winForecast) ? "Games &amp; win forecasts" : "Scores &amp; schedule"}</h3></div><span class="scoreboard-source-pill">${livePayloadIsFresh(state.live.payload) ? "Scores current" : "Cached scores"}</span></header>${games.length ? `<div class="scoreboard-grid">${games.map(game => renderScoreboardCard(game, config)).join("")}</div>` : emptyState(config.emptyTitle, config.emptyCopy) + `<button class="btn" data-live-heartbeat-now>Refresh scores</button>`}</section>
     </section>`;
 }
 
@@ -7048,7 +7242,8 @@ function gameStatusLine(game, live) {
     const scheduledAt = gameTimestamp(source);
     const hasStartedScore = safeNumber(source?.away_score, 0) !== 0 || safeNumber(source?.home_score, 0) !== 0;
     if (scheduledAt !== null && scheduledAt > Date.now() + 60_000 && !hasStartedScore) {
-        return `First pitch ${getGameTimeLabel(source)}`;
+        const startLabel = { NFL: "Kickoff", NBA: "Tipoff", WNBA: "Tipoff", MLB: "First pitch", NHL: "Puck drop", SOCCER: "Kickoff" };
+        return `${startLabel[source.sport] || "Starts"} ${getGameTimeLabel(source)}`;
     }
     const parts = [status || getGameTimeLabel(game)].filter(Boolean);
     const inningText = source?.inning ? `${source.inning_state || ""} ${source.inning}`.trim() : "";
@@ -7524,7 +7719,7 @@ function renderGameCast(game, sport) {
                     <button class="icon-btn" type="button" data-close-gamecast aria-label="Close GameCast">×</button>
                 </div>
             </header>
-            ${renderGameCastScore(game, live)}
+            ${game.winForecast ? renderWinForecast(game, true) : `${renderGameCastScore(game, live)}
             ${renderGameDetailHero(game, sport, live)}
             ${gameActive ? statSections : ""}
             ${renderGameCastProvenance(game, sport)}
@@ -7568,7 +7763,7 @@ function renderGameCast(game, sport) {
             <section class="gamecast-section">
                 <header><h3>Key Plays</h3></header>
                 ${renderKeyPlays(game)}
-            </section>
+            </section>`}
         </aside>
     `;
 }
@@ -7680,6 +7875,7 @@ const MODEL_IDENTITIES = {
 };
 
 function modelIdentity(modelName) {
+    if (modelName === "Record Log5") return { legend: modelName, element: "neutral", role: "Pregame baseline" };
     return MODEL_IDENTITIES[modelName] || { legend: "Legendary", element: "neutral", role: "Registry model", motif: "Abstract model signal.", strength: "Real registry-backed candidate.", weakness: "Behavior details are not exported." };
 }
 
@@ -7842,7 +8038,9 @@ function historySelectOptions(values, selected, label = value => value) {
 }
 
 function csvCell(value) {
-    return `"${String(value ?? "").replaceAll('"', '""')}"`;
+    const text=String(value ?? "");
+    const safe=typeof value === 'string' && /^\s*[=+@-]/.test(text) ? `'${text}` : text;
+    return `"${safe.replaceAll('"', '""')}"`;
 }
 
 function exportHistoryCsv() {
@@ -8009,6 +8207,7 @@ function renderWatchlist() {
     const alerts = state.liveRefresh.notifications || [];
     $("#view-watchlist").innerHTML = `
         <section class="module-header panel"><div><p class="eyebrow">Watchlist</p><h2>Your daily follow list.</h2><p class="muted">Keep favorite teams, watched matchups, and one pinned model in one quiet workspace. Everything is stored locally on this device.</p></div><div class="report-actions"><span class="chip">${teams.length} teams</span><span class="chip">${watched.length} games</span></div></section>
+        <section class="panel watchlist-transfer"><div><h3>Take your watchlist with you</h3><p>Export teams and saved games, or merge a backup from another computer. API keys, settings, and tracker notes are not included.</p></div><div class="report-actions"><button class="btn" type="button" data-watchlist-export>Export watchlist</button><button class="btn" type="button" data-watchlist-import>Import watchlist</button><input id="watchlist-import-file" type="file" accept=".json,application/json" hidden aria-label="Import watchlist file" /></div></section>
         <section class="watchlist-grid">
             <article class="panel"><header class="section-header"><div><p class="eyebrow">Favorite teams</p><h2>Teams you follow</h2></div><button class="btn btn--micro" type="button" data-view-link="teams">Browse teams</button></header><div class="watch-team-list">${teams.length ? teams.map(team => `<div class="watch-team-row">${renderTeamLogo(team.sport, team.code, "sm", team.meta.full_name)}<span><strong>${escapeHtml(team.meta.full_name)}</strong><small>${escapeHtml(team.sport)} · ${escapeHtml(team.code)}</small></span>${renderFavoriteButton(team.sport, team.code, `Remove ${team.meta.full_name}`)}</div>`).join("") : emptyState("No favorite teams yet", "Browse Teams and tap the star on any team.")}</div></article>
             <article class="panel"><header class="section-header"><div><p class="eyebrow">Pinned model</p><h2>${escapeHtml(state.selected.pinnedModel || "Choose a model")}</h2></div><button class="btn btn--micro" type="button" data-view-link="models">Open Models</button></header><p class="muted">Pin the model you want to keep in your daily line of sight. Production status still comes from the evaluation record.</p><div class="watch-model-list">${models.map(model => `<button type="button" class="watch-model-row ${state.selected.pinnedModel === model.model_name ? "is-pinned" : ""}" data-pin-model="${escapeHtml(model.model_name)}"><span>${state.selected.pinnedModel === model.model_name ? "★" : "☆"}</span><strong>${escapeHtml(modelIdentity(model.model_name).legend)}</strong><small>${escapeHtml(model.model_name)} · ${model.selected ? "Production" : "Challenger"}</small></button>`).join("") || emptyState("No models loaded", "Refresh the model data to populate this list.")}</div></article>
@@ -8778,7 +8977,7 @@ function addToTracker(sport, gameId) {
 
 function exportTrackerCsv() {
     const header = ["date", "sport", "game", "pick", "line", "probability", "confidence", "units", "result", "profit", "notes"];
-    const rows = state.tracker.map(pick => header.map(key => `"${String(pick[key] ?? "").replaceAll('"', '""')}"`).join(","));
+    const rows = state.tracker.map(pick => header.map(key => csvCell(pick[key])).join(","));
     const blob = new Blob([[header.join(","), ...rows].join("\n")], { type: "text/csv" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -9453,6 +9652,13 @@ function renderAll() {
 }
 
 function bindEvents() {
+    document.addEventListener("change", event => {
+        if (event.target.id !== "forecast-date") return;
+        state.selected.forecastDay = event.target.value;
+        state.selected.forecastLeague = "all";
+        renderHome();
+        document.getElementById("forecast-date")?.focus({ preventScroll: true });
+    });
     document.addEventListener("toggle", event => {
         const key = event.target.dataset?.consensusGame;
         if (key) event.target.open ? expandedConsensusGames.add(key) : expandedConsensusGames.delete(key);
@@ -9488,6 +9694,28 @@ function scrollToGameCastBoxScore() {
 }
 
 document.addEventListener("click", event => {
+        if (event.target.closest('[data-watchlist-export]')) { exportWatchlist(); return; }
+        if (event.target.closest('[data-watchlist-import]')) { document.getElementById('watchlist-import-file')?.click(); return; }
+        if (event.target.closest('[data-nfl-refresh]')) {
+            runRefreshCommand('nfl_current', {loadAfterRefresh:false})
+                .then(() => loadDataKinds(['nflCurrent'], {force:true}))
+                .then(() => { if (state.selected.view === 'nfl') renderView('nfl'); })
+                .catch(() => showToast('NFL schedule could not be refreshed; cached data is still available.'));
+            return;
+        }
+        if (event.target.closest('[data-day-dismiss]')) { document.getElementById('day-rollover-notice')?.remove(); return; }
+        if (event.target.closest('[data-day-today]')) {
+            ['homeMlbDate','mlbDate','wnbaDate','picksDate','propsDate'].forEach(key => { state.selected[key] = localDateIso(); });
+            state.selected.propsDateManual = false;
+            state.selected.mlbDateContext = 'current';
+            state.selected.scoreboardDates = { NBA: localDateIso(), NHL: localDateIso(), SOCCER: localDateIso() };
+            renderedViews.clear();
+            document.getElementById('day-rollover-notice')?.remove();
+            renderView(state.selected.view);
+            persistSettings();
+            return;
+        }
+        if (event.target.closest('[data-retry-view]')) { ensureViewData(state.selected.view); return; }
         const nflBoard = event.target.closest('[data-nfl-board]');
         if (nflBoard) {
             state.selected.nflBoard = nflBoard.dataset.nflBoard;
@@ -9566,12 +9794,36 @@ document.addEventListener("click", event => {
             syncSharedData({ background: false, force: true });
             return;
         }
+        const filter = event.target.closest("[data-forecast-league], [data-forecast-day]");
+        if (filter) {
+            if (filter.dataset.forecastDay) {
+                state.selected.forecastDay = filter.dataset.forecastDay;
+                state.selected.forecastLeague = "all";
+            } else state.selected.forecastLeague = filter.dataset.forecastLeague;
+            renderHome();
+            const target = filter.dataset.forecastDay
+                ? document.querySelector(`.desk-date [aria-label="${filter.getAttribute("aria-label")}"]:enabled`) || document.getElementById("forecast-date")
+                : document.querySelector(`[data-forecast-league="${state.selected.forecastLeague}"]`);
+            target?.focus({ preventScroll: true });
+            return;
+        }
+        if (event.target.closest("[data-picks-advanced]")) {
+            state.selected.picksAdvanced = !state.selected.picksAdvanced;
+            renderPicks();
+            document.querySelector("[data-picks-advanced]")?.focus({ preventScroll: true });
+            return;
+        }
         const viewLink = event.target.closest("[data-view-link]");
+        if (viewLink?.dataset.forecastPicks) {
+            state.selected.picksDate = viewLink.dataset.forecastPicks;
+            state.selected.picksSport = viewLink.dataset.league;
+        }
         if (viewLink) switchView(viewLink.dataset.viewLink);
 
         const picksSport = event.target.closest("[data-picks-sport]:not([data-picks-open])");
         if (picksSport) {
             state.selected.picksSport = picksSport.dataset.picksSport;
+            state.selected.picksDate = null;
             persistSettings();
             renderPicks();
             return;
@@ -9692,7 +9944,10 @@ document.addEventListener("click", event => {
 
         const watchButton = event.target.closest("[data-watch-game]");
         if (watchButton) {
-            toggleWatchedGame(watchButton.dataset.watchGame);
+            const id = watchButton.dataset.watchGame;
+            toggleWatchedGame(id);
+            const scope = state.gamecast.open ? ".gamecast-drawer" : ".view.is-active";
+            document.querySelector(`${scope} [data-watch-game="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
             return;
         }
 
@@ -9746,8 +10001,23 @@ document.addEventListener("click", event => {
             return;
         }
 
-        if (event.target.closest("[data-live-heartbeat-now]")) {
-            refreshLiveHeartbeat({ force: true, source: "manual" });
+        const heartbeatButton = event.target.closest("[data-live-heartbeat-now]");
+        if (heartbeatButton) {
+            if (state.liveRefresh.refreshing) return;
+            const label = heartbeatButton.innerHTML;
+            heartbeatButton.disabled = true;
+            heartbeatButton.setAttribute("aria-busy", "true");
+            if (!heartbeatButton.classList.contains("desk-refresh")) heartbeatButton.textContent = "Refreshing...";
+            refreshLiveHeartbeat({ force: true, source: "manual" }).then(() => {
+                if (heartbeatButton.isConnected) {
+                    heartbeatButton.disabled = false;
+                    heartbeatButton.innerHTML = label;
+                    heartbeatButton.removeAttribute("aria-busy");
+                }
+                showToast(state.liveRefresh.lastStatus === "fresh" ? "Scores and forecasts refreshed." :
+                    state.liveRefresh.lastStatus === "partial" ? "Some leagues did not update. Check the game details for data times." :
+                    "Refresh unavailable. Showing saved data.");
+            });
             return;
         }
 
@@ -9995,6 +10265,12 @@ document.addEventListener("click", event => {
     });
 
     document.addEventListener("change", event => {
+        if (event.target.id === 'watchlist-import-file') {
+            const file=event.target.files?.[0];
+            event.target.value='';
+            importWatchlist(file);
+            return;
+        }
         if (event.target.id === "underdog-sport" || event.target.id === "underdog-result") {
             if (event.target.id === "underdog-sport") state.selected.underdogSport = event.target.value;
             if (event.target.id === "underdog-result") state.selected.underdogResult = event.target.value;
@@ -10280,4 +10556,12 @@ document.addEventListener("DOMContentLoaded", () => {
     setupSidebarResize();
     bindEvents();
     loadAll();
+    window.LineLensSessionClock.start(({ current }) => {
+        renderedViews.clear();
+        state.live.stale = !livePayloadIsFresh(state.live.payload);
+        // Keep explicitly selected historical dates and unfinished forms intact.
+        if (['home', 'nfl'].includes(state.selected.view)) renderView(state.selected.view);
+        document.getElementById('day-rollover-notice')?.remove();
+        document.getElementById('main-content').insertAdjacentHTML('beforebegin', `<aside id="day-rollover-notice" class="route-data-status" role="status"><span>A new day: ${escapeHtml(formatDateOnly(current, { month: 'long', day: 'numeric' }))}. Your selected dates haven’t changed.</span><button class="btn btn--small" type="button" data-day-today>Go to today</button><button class="btn btn--small" type="button" data-day-dismiss aria-label="Dismiss date update">Dismiss</button></aside>`);
+    });
 });

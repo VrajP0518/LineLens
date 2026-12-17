@@ -237,7 +237,23 @@ fn espn_live_scoreboards_inner() -> Result<serde_json::Value, String> {
                 .get("situation")
                 .cloned()
                 .unwrap_or(serde_json::Value::Null);
+            let overall = |team: &serde_json::Value| {
+                team["records"].as_array()?.iter()
+                    .find(|record| record["type"] == "total")?["summary"].as_str().map(str::to_owned)
+            };
+            let pregame = if (sport == "NBA" || sport == "NFL")
+                && matches!(event["season"]["type"].as_u64(), Some(2 | 3))
+                && status_type["name"] == "STATUS_SCHEDULED" && state == "pre" && status == "Scheduled"
+            {
+                Some(serde_json::json!({
+                    "away": overall(away), "home": overall(home),
+                    "neutral": competition["neutralSite"] == true
+                }))
+            } else {
+                None
+            };
             games.push(serde_json::json!({
+                "pregame": pregame,
                 "sport": sport,
                 "game_id": event.get("id").and_then(|value| value.as_str()).unwrap_or_default(),
                 "game_date": game_time.get(..10).unwrap_or_default(),
@@ -1063,6 +1079,10 @@ fn command_spec(command_name: &str) -> Result<CommandSpec, String> {
             script: "scripts/refresh_data.py",
             args: vec!["--sport", "nfl", "--mode", "real"],
         }),
+        "nfl_current" => Ok(CommandSpec {
+            script: "scripts/refresh_nfl_current.py",
+            args: vec!["--strict"],
+        }),
         "mlb_current" => Ok(CommandSpec {
             script: "scripts/refresh_data.py",
             args: vec!["--sport", "mlb", "--mode", "predict"],
@@ -1249,7 +1269,15 @@ fn execute_refresh_command(
     let mut failures = Vec::new();
 
     for (program, base_args) in python_candidates(&root) {
-        match python_allowed(&program, &base_args, &root) {
+        let supported = if command_name == "nfl_current" {
+            python_probe(&program, &base_args, &root).and_then(|(major, minor, path)| {
+                if major == 3 && minor >= 10 { Ok(path) }
+                else { Err("NFL schedules require Python 3.10 or newer.".to_string()) }
+            })
+        } else {
+            python_allowed(&program, &base_args, &root)
+        };
+        match supported {
             Ok(_python_path) => {}
             Err(error) => {
                 failures.push(format!(

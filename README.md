@@ -1,32 +1,45 @@
 # LineLens Sports
 
-LineLens is a desktop sports-intelligence app that compares machine-learning predictions with real market odds and tracks every prediction for long-term accountability.
+LineLens is a desktop sports dashboard with live scores, pregame forecasts, market comparisons and model history.
 
-## The new LineLens interface
+## Game day
 
-A sports-editorial layout with paper-colored boards, charcoal navigation, original sports illustrations, and locally bundled typography. Scroll entrances and subtle ball movement respect your system's reduced-motion preference.
+Home opens with upcoming games. Choose a date, narrow the board by league, and star a matchup to save it. Open **GameCast** for the records, assumptions and data timestamp behind a win forecast. **Explore picks** carries the selected league and date into **Picks**, where **Filters & sort** offers more controls.
+
+### NBA and NFL win forecasts
+
+Run `npm run app` and open [LineLens locally](http://127.0.0.1:4173). **Refresh forecasts** requests current public ESPN scoreboards without an API key. Run `npm run refresh:forecasts` to rebuild the upcoming scoreboard and nflverse schedule snapshots before a web or desktop build.
+
+The NBA and NFL boards use an experimental Log5 estimate of the outright winner. For each team we add the same number of wins and losses to its season record (8 each for basketball, 5 each for football). A tie counts as half a win and half a loss. Divide the home team's adjusted win/loss ratio by the away team's, then multiply by the home advantage odds. Equal teams start at 56% for the NBA and 54% for the NFL, or 50% on neutral courts and fields. These are heuristic assumptions. The NFL estimate assumes a decisive result.
+
+Only scheduled regular season and playoff games with both records updated within 24 hours qualify. The forecast disappears at tipoff or kickoff. No injuries, lineups, prices or same-game statistics enter the calculation. These estimates have no measured accuracy yet and stay out of the production performance log and betting edge filters.
+
+The older NFL spread model used same-game player totals. Its results remain in **Historical predictions**. The separate nflverse **Refresh schedule** action updates fixtures without retraining or publishing spread picks.
 
 ### Home
 
 <p align="center">
-  <img src="docs/images/editorial-home-1440.png" alt="Redesigned LineLens Home with illustrated sports cover, league navigation, picks, live games, and watchlist" width="100%" />
+  <img src="docs/images/editorial-home-1440.png" alt="LineLens forecast board with team records, win estimates, latest scores and saved games" width="100%" />
 </p>
 
 ### Picks and matchup details
 
 <p align="center">
-  <img src="docs/images/editorial-picks-1440.png" alt="LineLens Picks board with date filters and separate model and market probabilities" width="100%" />
-  <img src="docs/images/editorial-gamecast-1440.png" alt="LineLens matchup drawer with model prediction, provenance, and clearly unavailable odds" width="100%" />
+  <img src="docs/images/editorial-picks-1440.png" alt="LineLens Picks board with date filters and win probabilities" width="100%" />
+  <img src="docs/images/editorial-gamecast-1440.png" alt="LineLens matchup drawer with the pregame records and calculation" width="100%" />
 </p>
 
-### Current NFL games and smaller screens
+### NBA, NFL and mobile layouts
 
 <p align="center">
+  <img src="docs/images/editorial-nba-1440.png" alt="NBA schedule and win forecasts" width="100%" />
   <img src="docs/images/editorial-nfl-1440.png" alt="Current NFL schedule with kickoff times, results, and pregame prediction readiness" width="100%" />
-  <img src="docs/images/editorial-home-390.png" alt="LineLens Home at a 390-pixel viewport with stacked sports artwork and accessible navigation" width="320" />
+  <img src="docs/images/editorial-home-390.png" alt="LineLens Home at a 390-pixel viewport with pregame forecasts and league navigation" width="320" />
 </p>
 
-Screenshots show the actual bundled/offline client, not invented live scores. Dates, missing markets, and unpublished predictions reflect the available exports. Layout references included [ESPN's sport navigation](https://www.espn.com/) and [MLB's date-based scoreboard](https://www.mlb.com/scores); LineLens artwork and styling are original.
+Screenshots show the bundled client at capture time. The layout takes cues from [Real’s date-based schedule](https://www.realapp.com/nba) and [Kalshi’s team and probability rows](https://kalshi.com/markets/kxnbagame/trail-blazers-vs-pacers/kxnbagame-26dec17porind). The percentages come from LineLens.
+
+The interface bundles [Inter](https://github.com/rsms/inter) under the [SIL Open Font License](assets/fonts/Inter-OFL.txt). NBA and NFL team marks in `assets/teams` are 96-pixel thumbnails from ESPN’s [NBA](https://site.api.espn.com/apis/site/v2/sports/basketball/nba/teams) and [NFL](https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams) team directories. The marks belong to their respective owners.
 
 ### UI checks
 
@@ -34,12 +47,11 @@ Run `npm run test:ui` for Chromium checks at 390, 768, and 1440 pixels, includin
 
 To update this tour from real client captures in PowerShell, run `$env:CAPTURE_README='1'; npm run test:ui`.
 
-### NFL availability
+### Move your watchlist between computers
 
-`npm run refresh:nfl:current` refreshes current fixtures from the public nflverse schedule without an API key. The NFL page opens on current games; historical predictions have a separate view. This schedule is not a live play-by-play feed.
+Open **Watchlist → Export watchlist** to save a JSON file. On the other computer, choose **Import watchlist**. Imports merge saved teams and games without removing existing items or duplicating repeat imports. API-key storage, settings, pinned models, alerts, and tracker notes are not transferred.
 
-The existing NFL artifact contains same-game player totals and is **not approved for pregame predictions**. Training now excludes those fields and reserves a separate calibration season, but a replacement artifact still needs training and holdout review. Current picks remain unpublished until that evidence and a prediction snapshot from before kickoff exist. Yesterday's results are never retroactively presented as successful pregame picks. Run `npm run test:nfl:current` to check these publication guards.
-
+Run `npm run test:unit` and `npm run test:python` for decision-math, loading, transfer, NFL, timezone, and local-server safety tests. CI also runs the browser checks and retains failure evidence.
 
 ## Download LineLens
 
@@ -51,19 +63,19 @@ Use the `.msi` when LineLens is being installed through a managed or enterprise 
 
 ## What to look at first
 
-1. Open **Home** for today’s strongest available opportunities, live games, and model health.
-2. Open **Picks** for the full prediction feed. Each card separates LineLens probability, market-implied probability, model edge, and result status.
-3. Open a matchup’s **GameCast** for odds, live state, box score, and the evidence behind the pick.
-4. Use **Performance** to see scored results and **Prediction History** to inspect the source row behind any decision.
+1. Open **Home** for upcoming games and your watchlist.
+2. Use **Picks** to filter by league, date, confidence and status.
+3. Open **GameCast** for the available forecast, odds and game data.
+4. Use **Performance** and **Prediction History** to review tracked model results.
 
-LineLens provides prediction pipelines for **MLB and WNBA**, plus **NFL historical analysis and current schedules**. NFL pregame predictions require a newly validated model, as described above. NBA, NHL, and Soccer are real-scoreboard views only; they do not claim a LineLens prediction model.
+MLB and WNBA use the trained prediction pipelines. NBA and NFL use the pregame estimates described above. NHL and soccer show scores.
 
 ## Features
 
 - Home dashboard focused on today’s best opportunities
-- Picks: MLB and WNBA prediction feed
+- Picks: NBA, NFL, MLB and WNBA prediction feed
 - Props: qualified and research-only player projections
-- NFL / MLB / WNBA: sport-specific boards, date navigation, live scores, player-level box scores, and model context
+- NBA / NFL / MLB / WNBA: sport-specific boards, date navigation, live scores, player-level box scores, and model context
 - Picks focus filters: All, Best Edge, Underdogs, and Favorites
 - GameCast: matchup detail, odds, timeline, and postgame review
 - Models, Reports, and Performance: evaluation, health, and accountability

@@ -17,7 +17,7 @@ import time
 from datetime import datetime, timezone
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, unquote
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +27,7 @@ COMMANDS = {
     "bootstrap_env": ("scripts/bootstrap_env.py", []),
     "startup": ("scripts/startup_orchestrator.py", []),
     "nfl_real": ("scripts/refresh_data.py", ["--sport", "nfl", "--mode", "real"]),
+    "nfl_current": ("scripts/refresh_nfl_current.py", ["--strict"]),
     "mlb_current": ("scripts/refresh_data.py", ["--sport", "mlb", "--mode", "predict"]),
     "mlb_all": ("scripts/refresh_data.py", ["--sport", "mlb", "--mode", "all"]),
     "mlb_train": ("scripts/refresh_data.py", ["--sport", "mlb", "--mode", "train"]),
@@ -173,6 +174,43 @@ def _run_refresh(command_name: str) -> dict[str, object]:
 
 
 class LineLensHandler(SimpleHTTPRequestHandler):
+    def _local_host(self) -> bool:
+        return self.headers.get('Host', '') in {f'127.0.0.1:{self.server.server_port}', f'localhost:{self.server.server_port}'}
+
+    def _public_asset(self) -> bool:
+        decoded = unquote(urlparse(self.path).path).replace('\\', '/')
+        parts = [part for part in decoded.split('/') if part]
+        if any(part.startswith('.') or ':' in part for part in parts):
+            return False
+        root = Path(self.directory).resolve()
+        candidate = Path(self.translate_path(self.path)).resolve()
+        try:
+            relative = candidate.relative_to(root).as_posix()
+        except ValueError:
+            return False
+        if relative == '.':
+            return (root / 'index.html').is_file()
+        if not candidate.is_file():
+            return False  # No directory indexes, including data/ and .git/.
+        if relative in {'index.html','app.js','sprint5.js','styles.css','widget.html','widget.js','widget.css'}:
+            return True
+        suffix = candidate.suffix.lower()
+        if relative.startswith(('assets/', 'images/')):
+            return suffix in {'.js','.css','.png','.jpg','.jpeg','.webp','.svg','.ico','.woff','.woff2','.ttf'}
+        if relative.startswith('src/ui/'):
+            return suffix in {'.js','.css'}
+        if suffix not in {'.json','.js'}:
+            return False
+        if relative.startswith(tuple(f'data/{folder}/' for folder in ['predictions','reports','models','live','odds','tracking','sprint5','mlb_economics'])):
+            return True
+        return relative in {f'data/{name}.{extension}' for name in ['app_metadata','team_metadata','bootstrap_status','startup_status','refresh_status','shared_data_status','predictions'] for extension in ['json','js']}
+
+    def send_head(self):
+        if not self._local_host() or not self._public_asset():
+            self.send_error(403, 'Only public app assets are available')
+            return None
+        return super().send_head()
+
     def _json(self, payload: dict[str, object], status: int = 200) -> None:
         body = json.dumps(payload).encode("utf-8")
         self.send_response(status)
@@ -183,21 +221,36 @@ class LineLensHandler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:  # noqa: N802
+        if not self._local_host():
+            self._json({'error':'Unrecognized host'},403)
+            return
         if urlparse(self.path).path == "/api/health":
-            self._json({"ok": True, "service": "linelens-local-refresh", "root": str(ROOT)})
+            self._json({"ok": True, "service": "linelens-local-refresh"})
             return
         super().do_GET()
 
     def do_POST(self) -> None:  # noqa: N802
+        origin = self.headers.get('Origin')
+        if not self._local_host() or self.headers.get('Sec-Fetch-Site') == 'cross-site' or (origin is not None and origin != f'http://{self.headers.get("Host")}'):
+            self._json({'error':'Refresh requires a same-origin local request'},403)
+            return
         if urlparse(self.path).path != "/api/refresh":
             self._json({"error": "Not found"}, 404)
             return
+        if self.headers.get('Content-Type','').split(';')[0].strip().lower() != 'application/json':
+            self._json({'error':'Expected application/json'},415)
+            return
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            payload = json.loads(self.rfile.read(length) or b"{}")
-            command_name = str(payload.get("command_name", "startup_auto"))
-        except (ValueError, json.JSONDecodeError) as error:
-            self._json({"error": f"Invalid refresh request: {error}"}, 400)
+            if not 0 < length <= 8192:
+                self._json({'error':'Request body must be between 1 and 8192 bytes'},413)
+                return
+            payload = json.loads(self.rfile.read(length))
+            if not isinstance(payload,dict) or not isinstance(payload.get('command_name'),str) or payload['command_name'] not in COMMANDS:
+                raise ValueError('Invalid command')
+            command_name = payload['command_name']
+        except (ValueError, UnicodeDecodeError):
+            self._json({"error": "Invalid refresh request"}, 400)
             return
         self._json(run_refresh(command_name))
 

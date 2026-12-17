@@ -20,6 +20,16 @@
         settings: '<path d="M3 6h18M3 18h18"/><circle cx="8" cy="6" r="3"/><circle cx="16" cy="18" r="3"/>',
     };
     paths.nba = paths.wnba;
+    Object.assign(paths, {
+        star: '<path d="m12 3 2.8 5.9L21 10l-4.5 4.5 1.1 6.3-5.6-3-5.6 3 1.1-6.3L3 10l6.2-1.1z"/>',
+        next: '<path d="m9 6 6 6-6 6"/>',
+        prev: '<path d="m15 6-6 6 6 6"/>',
+        calendar: '<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4m8-4v4"/>',
+        pulse: '<path d="M2 12h5l3-8 4 16 3-8h5"/>',
+        refresh: '<path d="M20 4v6h-6m-10 10v-6h6m10-4a8 8 0 0 0-15-1m-1 5a8 8 0 0 0 15 1"/>',
+        chart: '<path d="M4 19v-5m6 5V9m6 10V4" stroke-width="3"/>',
+    });
+    global.LineLensUI.icon = name => `<svg class="desk-icon" viewBox="0 0 24 24" aria-hidden="true">${paths[name] || ""}</svg>`;
     document.querySelectorAll('.nav__item[data-view]').forEach(button => {
         const mark = button.querySelector('.nav-sport-mark');
         if (mark && paths[button.dataset.view]) mark.innerHTML = `<svg viewBox="0 0 24 24" focusable="false">${paths[button.dataset.view]}</svg>`;
@@ -47,7 +57,7 @@
                 ], { duration: 180, delay, easing: 'ease-out' });
             });
         }, { threshold: .08, rootMargin: '0px 0px -24px 0px' });
-        root.querySelectorAll('.edition-league, .edition-section-head, .edition-review').forEach((element, index) => {
+        root.querySelectorAll('.edition-section-head, .edition-review').forEach((element, index) => {
             element.classList.remove('ll-scroll-reveal');
             element.dataset.motionDelay = String(Math.min(index % 3 * 25, 50));
             revealObserver.observe(element);
@@ -57,7 +67,7 @@
         frame = 0;
         const hero = document.querySelector('.view.is-active .edition-hero');
         if (!hero) return;
-        const offset = media.matches ? 0 : Math.min(360, Math.max(0, -hero.getBoundingClientRect().top));
+        const offset = media.matches ? 0 : Math.min(360, Math.max(0, global.scrollY));
         hero.style.setProperty('--cover-shift', `${offset * .15}px`);
         hero.style.setProperty('--cover-turn', `${offset * .035}deg`);
     }
@@ -70,5 +80,5 @@
             document.getAnimations().forEach(animation => animation.cancel());
         } else global.LineLensUI.animateView(document.querySelector('.view.is-active'));
     });
-    global.LineLensUI.sportsArtwork = () => `<div class="edition-art" aria-hidden="true"><div class="edition-art__orbit"></div><span class="edition-art__label">THE GAME / THE NUMBERS</span><img class="edition-art__basketball" src="assets/editorial-basketball.svg" alt="" width="320" height="320" /><img class="edition-art__baseball" src="assets/editorial-baseball.svg" alt="" width="320" height="320" /><img class="edition-art__football" src="assets/editorial-football.svg" alt="" width="360" height="220" /><span class="edition-art__index">LL / 01</span></div>`;
+    global.LineLensUI.sportsArtwork = () => `<div class="edition-art" aria-hidden="true"><img class="edition-art__basketball" src="assets/editorial-basketball.svg" alt="" width="320" height="320" /><img class="edition-art__baseball" src="assets/editorial-baseball.svg" alt="" width="320" height="320" /><img class="edition-art__football" src="assets/editorial-football.svg" alt="" width="360" height="220" /></div>`;
 })(window);

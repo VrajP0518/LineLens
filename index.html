@@ -7,8 +7,10 @@
     <title>LineLens Sports</title>
     <link rel="stylesheet" href="styles.css" />
     <link rel="stylesheet" href="src/ui/editorial.css" />
+    <link rel="preload" href="assets/fonts/Inter-latin.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="assets/fonts/BarlowCondensed-Bold.ttf" as="font" type="font/ttf" crossorigin />
     <script src="assets/vendor/chart.umd.min.js" defer></script>
+    <script src="src/ui/win_forecast.js" defer></script>
     <script src="src/ui/live_scores.js" defer></script>
     <script src="data/app_metadata.js" defer></script>
     <script src="data/team_metadata.js" defer></script>
@@ -33,6 +35,8 @@
     <script src="data/sprint5/simulation_results.js" defer></script>
     <script src="data/sprint5/widget_personalized_state.js" defer></script>
     <script src="src/ui/data_contracts.js" defer></script>
+    <script src="src/ui/session_clock.js" defer></script>
+    <script src="src/ui/watchlist_transfer.js" defer></script>
 </head>
 <body>
     <a class="skip-link" href="#main-content">Skip to content</a>
@@ -53,9 +57,9 @@
     <div class="app-shell">
         <aside class="sidebar">
             <div class="brand">
-                <span class="brand__mark" aria-hidden="true"><svg viewBox="0 0 36 36"><path d="M7 7v22h10v-5h-5V7zm13 0v22h10v-5h-5V7z" fill="currentColor" /></svg></span>
+                <span class="brand__mark" aria-hidden="true"><svg viewBox="0 0 36 36" fill="none"><rect width="36" height="36" rx="10" fill="currentColor"/><path d="M13 8 8 25h10M24 8l-5 17h9" stroke="#102521" stroke-width="4.4" stroke-linejoin="round"/></svg></span>
                 <div>
-                    <strong>LineLens<span class="brand__dot">.</span></strong>
+                    <strong>LineLens</strong>
                     <small id="sidebar-version">v6</small>
                 </div>
             </div>
@@ -71,10 +75,10 @@
                 </section>
                 <section class="nav__section nav__section--sports" aria-label="Sports" data-nav-group="sports">
                     <button class="nav__section-label nav__section-toggle" type="button" data-nav-toggle="sports" aria-expanded="false"><span>Sports</span><span aria-hidden="true">⌄</span></button>
-                    <button class="nav__item nav__item--mlb" data-view="mlb" title="MLB predictions, odds, scores, and box scores"><span class="nav-sport-mark nav-sport-mark--mlb" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"></svg></span><span class="nav-mlb-word">MLB</span></button>
+                    <button class="nav__item nav__item--nba" data-view="nba" title="NBA win forecasts and scores"><span class="nav-sport-mark nav-sport-mark--nba" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"></svg></span><span>NBA</span></button>
                     <button class="nav__item nav__item--nfl" data-view="nfl" title="NFL predictions, spreads, and scores"><span class="nav-sport-mark nav-sport-mark--nfl" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"></svg></span><span>NFL</span></button>
+                    <button class="nav__item nav__item--mlb" data-view="mlb" title="MLB predictions, odds, scores, and box scores"><span class="nav-sport-mark nav-sport-mark--mlb" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"></svg></span><span class="nav-mlb-word">MLB</span></button>
                     <button class="nav__item nav__item--wnba" data-view="wnba" title="WNBA predictions, props, and scores"><span class="nav-sport-mark nav-sport-mark--wnba" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"></svg></span><span>WNBA</span></button>
-                    <button class="nav__item nav__item--nba" data-view="nba" title="Scores only — no LineLens prediction model"><span class="nav-sport-mark nav-sport-mark--nba" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"></svg></span><span>NBA <small class="nav-item-note">Scores only</small></span></button>
                     <button class="nav__item nav__item--nhl" data-view="nhl" title="Scores only — no LineLens prediction model"><span class="nav-sport-mark nav-sport-mark--nhl" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"></svg></span><span>NHL <small class="nav-item-note">Scores only</small></span></button>
                     <button class="nav__item nav__item--soccer" data-view="soccer" title="Scores only — no LineLens prediction model"><span class="nav-sport-mark nav-sport-mark--soccer" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"></svg></span><span>Soccer <small class="nav-item-note">Scores only</small></span></button>
                 </section>
@@ -123,7 +127,7 @@
                         <span class="topbar-action__label">Refresh</span>
                     </button>
                     <button id="notifications-btn" class="btn topbar-action topbar-action--icon" type="button" aria-label="Open notifications" data-view-link="notifications">
-                        <span class="notification-bell" aria-hidden="true">♢</span>
+                        <svg class="topbar-action__icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 16V10a7 7 0 0 1 14 0v6l2 2H3l2-2ZM10 21h4"/></svg>
                         <span class="sprint5-nav-badge topbar-notification-badge" aria-label="Unread notifications">0</span>
                     </button>
                     <button id="about-btn" class="btn topbar-action" type="button" aria-label="About LineLens" data-view-link="about">

@@ -58,7 +58,7 @@ for (const width of [390, 768, 1440]) {
             }
             expect(overflow).toEqual({ document: false, text: [] });
             expect(errors).toEqual([]);
-            if (process.env.CAPTURE_README === '1' && ['home','picks','mlb','nfl'].includes(view) && [390,1440].includes(width)) {
+            if (process.env.CAPTURE_README === '1' && ['home','picks','mlb','nfl','nba'].includes(view) && [390,1440].includes(width)) {
                 const folder = path.join(__dirname, '../../docs/images');
                 fs.mkdirSync(folder, { recursive: true });
                 await page.screenshot({ path: path.join(folder, `editorial-${view}-${width}.png`), fullPage: ['home','nfl'].includes(view), animations: 'disabled' });

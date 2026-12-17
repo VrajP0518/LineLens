@@ -112,6 +112,8 @@ def main() -> int:
     python = sys.executable
     steps = [
         run("JavaScript syntax", [NPM, "run", "check:js"]),
+        run("Decision and loading unit tests", [NPM, "run", "test:unit"]),
+        run("NFL and local-server safety tests", [NPM, "run", "test:python"]),
         run("Python compile", [python, "-m", "compileall", "src", "scripts"]),
         run("Data status", [NPM, "run", "check:data"]),
         run("Data contracts", [NPM, "run", "check:contracts"]),
