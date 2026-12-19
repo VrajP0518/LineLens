@@ -12,7 +12,11 @@ Run `npm run app` and open [LineLens locally](http://127.0.0.1:4173). **Refresh 
 
 The NBA and NFL boards use an experimental Log5 estimate of the outright winner. For each team we add the same number of wins and losses to its season record (8 each for basketball, 5 each for football). A tie counts as half a win and half a loss. Divide the home team's adjusted win/loss ratio by the away team's, then multiply by the home advantage odds. Equal teams start at 56% for the NBA and 54% for the NFL, or 50% on neutral courts and fields. These are heuristic assumptions. The NFL estimate assumes a decisive result.
 
-Only scheduled regular season and playoff games with both records updated within 24 hours qualify. The forecast disappears at tipoff or kickoff. No injuries, lineups, prices or same-game statistics enter the calculation. These estimates have no measured accuracy yet and stay out of the production performance log and betting edge filters.
+Only scheduled regular season and playoff games with both records updated within 24 hours qualify. The forecast disappears at tipoff or kickoff. No injuries, lineups, prices or same-game statistics enter the calculation. These estimates stay out of the production performance log and betting edge filters. Even matchups (50.0% on screen) have no pick.
+
+**NFL historical replay.** The current Log5 settings picked 331 of 504 winners (65.7%) in the 2024 and 2025 regular seasons. The replay excludes ties and games where either team had no previous game that season. Seven additional even matchups contribute to probability scoring only. Brier score was 0.22014 across 511 games. The replay uses each team’s record entering each game. It is separate from live performance, and it does not evaluate NBA forecasts or point spreads.
+
+To reproduce the comparison, run `python scripts/evaluate_nfl_forecast.py path/to/games.csv` with the [nflverse schedule](https://github.com/nflverse/nfldata/blob/master/data/games.csv). The script selects the smoothing and home advantage settings by log loss on 2016–2023 and compares them with the original settings on 2024–2025. The original settings performed better on both holdout probability metrics.
 
 The older NFL spread model used same-game player totals. Its results remain in **Historical predictions**. The separate nflverse **Refresh schedule** action updates fixtures without retraining or publishing spread picks.
 
@@ -52,6 +56,10 @@ To update this tour from real client captures in PowerShell, run `$env:CAPTURE_R
 Open **Watchlist → Export watchlist** to save a JSON file. On the other computer, choose **Import watchlist**. Imports merge saved teams and games without removing existing items or duplicating repeat imports. API-key storage, settings, pinned models, alerts, and tracker notes are not transferred.
 
 Run `npm run test:unit` and `npm run test:python` for decision-math, loading, transfer, NFL, timezone, and local-server safety tests. CI also runs the browser checks and retains failure evidence.
+
+### Check a Windows build
+
+Run `npm run tauri:build` followed by `npm run check:tauri:resources -- --require-msi`. The check extracts each MSI into a temporary folder, locates the app and validates its bundled refresh files. It does not install LineLens. For custom Cargo output paths pass `--release-dir path/to/release`. The Windows workflow requires an MSI. The local check without `--require-msi` can also check a release executable when no installer has been built.
 
 ## Download LineLens
 

@@ -1226,7 +1226,7 @@ function getConfidenceScore(game, sport) {
 }
 
 function getGamePick(game, sport) {
-    if (game.winForecast) return game.winForecast.pick;
+    if (game.winForecast) return game.winForecast.pick ?? "-";
     if (game.model_pick || game.model?.pick) return game.model_pick || game.model.pick;
     const probability = getGameProbability(game, sport);
     if (probability === null) return "-";
@@ -5134,7 +5134,7 @@ function gameTeamMark(game, side) {
 function renderWinForecast(game, detail = false) {
     const { home, pick, priorGames, homeBase } = game.winForecast;
     const homePct = Math.round(home * 1000) / 10;
-    const even = homePct === 50;
+    const even = pick === null;
     const watched = isWatchedGame(game);
     const matchup = escapeHtml(`${game.away} at ${game.home}`);
     const side = (key, percent) => `<div class="forecast-team ${percent > 50 ? "is-favored" : ""}">
@@ -5161,7 +5161,12 @@ function renderWinForecast(game, detail = false) {
             </dl>
             <p>We add the starting record to each team’s season record to reduce early swings. Log5 compares their adjusted win rates and accounts for the venue.</p>
             ${game.sport === "NFL" ? "<p>Ties count as half a win in the records. This forecast assumes a winner and excludes the point spread.</p>" : ""}
-            <p>This experimental estimate excludes injuries, lineups and betting odds. It has no verified performance record.</p>
+            <p>This experimental estimate excludes injuries, lineups and betting odds.</p>
+            ${game.sport === "NFL" ? `<details class="forecast-replay">
+                <summary>NFL historical replay · 331 of 504 correct (65.7%)</summary>
+                <p>We replayed the 2024 and 2025 regular seasons using each team’s record before the game. We excluded ties, teams without a prior game and seven even matchups. These results are separate from live picks.</p>
+                <small>Source: nflverse schedules · Record Log5</small>
+            </details>` : "<p>There is no verified NBA performance record yet.</p>"}
             <small>ESPN records updated ${escapeHtml(timestamp(game.fetched_at))}</small></section>` : ""}
     </article>`;
 }

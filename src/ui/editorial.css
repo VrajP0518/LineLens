@@ -783,3 +783,6 @@ body, .sidebar, .topbar, .btn, input, select, button { font-family: var(--ui-fon
     .view .nfl-board-actions .btn { padding:7px 10px; font-size:11px; }
     .view .nfl-current-status { gap: 3px; }
 }
+
+.forecast-replay { margin: 16px 0; padding: 14px; border-radius: 10px; background: #edf6f2; }
+.forecast-replay summary { cursor: pointer; font-size: 13px; font-weight: 650; }

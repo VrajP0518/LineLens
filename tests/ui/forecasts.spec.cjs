@@ -52,6 +52,13 @@ test('NBA and NFL records flow from the scoreboard into Picks and GameCast until
         await card.locator('[data-picks-open]').click();
         await expect(page.locator('.gamecast-drawer')).toContainText('Log5');
         await expect(page.locator('.gamecast-drawer')).toContainText(league === 'NBA' ? 'Tipoff' : 'Kickoff');
+        if (league === 'NFL') {
+            await page.locator('.forecast-replay summary').click();
+            await expect(page.locator('.forecast-replay')).toContainText('331 of 504');
+            await expect(page.locator('.forecast-replay p')).toBeVisible();
+        } else {
+            await expect(page.locator('.forecast-replay')).toHaveCount(0);
+        }
         await page.keyboard.press('Escape');
     }
     await page.clock.setFixedTime(new Date('2027-01-10T19:00:00Z'));

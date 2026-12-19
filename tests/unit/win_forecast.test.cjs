@@ -1,4 +1,4 @@
-﻿const { test } = require('node:test');
+const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { estimate } = require('../../src/ui/win_forecast.js').LineLensForecast;
 const game = {
@@ -13,6 +13,7 @@ test('season records and venue determine a straight-up estimate, ignoring spread
     const nfl = { ...game, sport: 'NFL', home_score: 20, spread_line: -10, home_cover_probability: 1,
         pregame: { away: '6-6-1', home: '6-6-1', neutral: true } };
     assert.equal(estimate(nfl, now).home, 0.5);
+    assert.equal(estimate(nfl, now).pick, null);
     nfl.pregame.away = '10-2-1';
     const result = estimate(nfl, now);
     assert.equal(result.pick, game.away);
