@@ -29,7 +29,7 @@ class TauriResourceTests(unittest.TestCase):
             path = runtime / file
             path.parent.mkdir(exist_ok=True, parents=True)
             path.touch()
-        (runtime / "src/shared/version.py").write_text('APP_VERSION = "v6"', encoding="utf-8")
+        (runtime / "src/shared/version.py").write_text(f'APP_VERSION = "{resources.EXPECTED_APP_VERSION}"', encoding="utf-8")
         return runtime
 
     def installer(self):
@@ -65,6 +65,14 @@ class TauriResourceTests(unittest.TestCase):
         self.populate(self.release)
         self.assertEqual(resources.verify_release(self.release, False), 0)
         self.assertEqual(resources.verify_release(self.release, True), 1)
+
+    def test_new_build_does_not_automatically_check_old_installers(self):
+        old = self.installer()
+        current = old.with_name(f"LineLens Sports_{resources.EXPECTED_VERSION}_x64_en-US.msi")
+        current.touch()
+        with patch.object(resources, "verify_msi", return_value=0) as verify:
+            self.assertEqual(resources.verify_release(self.release, True), 0)
+            verify.assert_called_once_with(current)
 
     def test_broken_msi_cannot_fall_back_to_stage(self):
         self.populate(self.release)

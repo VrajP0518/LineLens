@@ -8620,7 +8620,7 @@ body {
     }
 }
 
-/* Product surface v6: a quieter editorial system over the existing feature set. */
+/* Product surface v7: a quieter editorial system over the existing feature set. */
 :root {
     --ll-canvas: #071019;
     --ll-surface: #0d1823;
@@ -10366,7 +10366,7 @@ body.is-command-palette-open {
     .econ-hero h2 { font-size: 2.3rem; }
 }
 
-/* v6 prediction identity: larger default cards, stronger team color, and a
+/* v7 prediction identity: larger default cards, stronger team color, and a
    prediction-led reverse face without changing the existing board workflow. */
 body {
     background-image:

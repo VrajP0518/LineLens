@@ -1,4 +1,8 @@
 node_modules/
+*.key
+*.key.pub
+*.sig
+latest.json
 .venv/
 __pycache__/
 **/__pycache__/

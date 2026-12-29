@@ -27,8 +27,8 @@ def main() -> int:
         return 0
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if manifest.get("schema_version") != 1 or manifest.get("channel") != "data-v6" or manifest.get("app_major") != 6:
-        raise SystemExit("Previous shared-data manifest is not an approved v6 channel.")
+    if manifest.get("schema_version") != 1 or manifest.get("channel") != "data-v7" or manifest.get("app_major") != 7:
+        raise SystemExit("Previous shared-data manifest is not an approved v7 channel.")
     bundle_bytes = bundle_path.read_bytes()
     expected_bundle = manifest.get("bundle") or {}
     if len(bundle_bytes) != expected_bundle.get("size") or digest_bytes(bundle_bytes) != expected_bundle.get("sha256"):

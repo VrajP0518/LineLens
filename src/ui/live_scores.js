@@ -62,14 +62,16 @@
             }];
         });
     }
-    async function fetchScores() {
-        const results = await Promise.allSettled(feeds.map(async ([sport, category, league]) => {
+    async function fetchScores(forecastDate = null) {
+        const leagues = forecastDate ? feeds.filter(([sport]) => ['NBA', 'NFL'].includes(sport)) : feeds;
+        const query = forecastDate ? '&dates=' + encodeURIComponent(forecastDate) : '';
+        const results = await Promise.allSettled(leagues.map(async ([sport, category, league]) => {
             let error;
             for (let attempt = 0; attempt < 2; attempt++) {
                 const controller = new AbortController();
                 const timer = setTimeout(() => controller.abort(), 8000);
                 try {
-                    const response = await fetch(`https://site.api.espn.com/apis/site/v2/sports/${category}/${league}/scoreboard?limit=1000`, { cache: 'no-store', signal: controller.signal });
+                    const response = await fetch(`https://site.api.espn.com/apis/site/v2/sports/${category}/${league}/scoreboard?limit=1000${query}`, { cache: 'no-store', signal: controller.signal });
                     if (!response.ok) throw new Error(`${sport} scoreboard returned HTTP ${response.status}`);
                     return { sport, games: parse(sport, await response.json(), new Date().toISOString()), attempts: attempt + 1 };
                 } catch (failure) { error = failure; }
@@ -79,7 +81,7 @@
         }));
         const games = [], warnings = [], providerAttempts = [];
         results.forEach((result, index) => {
-            const sport = feeds[index][0];
+            const sport = leagues[index][0];
             if (result.status === 'fulfilled') {
                 games.push(...result.value.games);
                 providerAttempts.push({ provider: `ESPN ${sport}`, sport, status: 'fresh', rows: result.value.games.length, attempts: result.value.attempts });
@@ -89,7 +91,7 @@
                 providerAttempts.push({ provider: `ESPN ${sport}`, sport, status: 'failed', error });
             }
         });
-        if (warnings.length === feeds.length) throw new Error('Live score providers are unreachable. Check your connection or network access to site.api.espn.com. Cached scores remain available.');
+        if (warnings.length === leagues.length) throw new Error('Live score providers are unreachable. Check your connection or network access to site.api.espn.com. Cached scores remain available.');
         return { metadata: { generated_at: new Date().toISOString(), source: 'Direct ESPN scoreboard feeds', source_status: warnings.length ? 'direct_live_partial' : 'direct_live_fresh', refresh_mode: 'direct_live', freshness_sla_seconds: 180, warnings, provider_attempts: providerAttempts, row_count: games.length }, games };
     }
     // Native timestamps use unix:seconds; preserve fetch time on every row so
@@ -99,5 +101,5 @@
         const generatedAt = timestamp(payload.metadata?.generated_at);
         return { ...payload, metadata: { ...payload.metadata, generated_at: generatedAt }, games: payload.games.map(game => ({ ...game, game_date: localDate(game.game_time) || game.game_date, fetched_at: timestamp(game.fetched_at) || generatedAt })) };
     }
-    global.LineLensLive = { fetchScores, parse, status, timestamp, fresh, normalize };
+    global.LineLensLive = { fetchScores, parse, status, timestamp, fresh, normalize, localDate };
 })(window);

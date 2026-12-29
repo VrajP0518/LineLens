@@ -578,6 +578,8 @@ body, .sidebar, .topbar, .btn, input, select, button { font-family: var(--ui-fon
     font: 710 clamp(25px,2.15vw,34px)/1.2 var(--ui-font); letter-spacing: -.045em; text-transform: none; margin: 0; color: var(--text);
 }
 .edition-dateline { font-size: 13px; margin-top: 6px; font-weight: 450; }
+.desk-heading .edition-dateline { flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
+.desk-heading .edition-dateline small { font-size: 12px; }
 .desk-actions, .desk-date, .desk-date label, .desk-link, .desk-filters > div, .desk-score-side, .saved-match,
 .forecast-card header .league-name, .forecast-card footer span, .forecast-card button, .desk-watching p { display: flex; align-items: center; gap: 8px; }
 .edition-home button:not(.btn,.icon-btn,.favorite-btn), .forecast-card button { font-family: var(--ui-font); border: 0; background: transparent; color: inherit; padding: 0; }

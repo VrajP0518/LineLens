@@ -2,6 +2,9 @@ name: Publish Shared Data Channel
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/publish-shared-data.yml"]
   schedule:
     - cron: "17 */6 * * *"
     - cron: "43 10 * * 2"
@@ -12,7 +15,7 @@ permissions:
   attestations: write
 
 concurrency:
-  group: linelens-shared-data-v6
+  group: linelens-shared-data-v7
   cancel-in-progress: false
 
 jobs:
@@ -51,8 +54,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/linelens-data-channel"
-          gh release download data-channel-v6 --dir "$RUNNER_TEMP/linelens-data-channel" --pattern 'linelens-shared-data-v6.zip' --pattern 'shared-data-manifest.json' || true
-          python scripts/restore_shared_data_bundle.py --manifest "$RUNNER_TEMP/linelens-data-channel/shared-data-manifest.json" --bundle "$RUNNER_TEMP/linelens-data-channel/linelens-shared-data-v6.zip"
+          gh release download data-channel-v7 --dir "$RUNNER_TEMP/linelens-data-channel" --pattern 'linelens-shared-data-v7.zip' --pattern 'shared-data-manifest.json' || true
+          python scripts/restore_shared_data_bundle.py --manifest "$RUNNER_TEMP/linelens-data-channel/shared-data-manifest.json" --bundle "$RUNNER_TEMP/linelens-data-channel/linelens-shared-data-v7.zip"
       - name: Refresh official NFL historical data
         if: github.event_name == 'workflow_dispatch' || github.event.schedule == '43 10 * * 2'
         run: python scripts/refresh_data.py --sport nfl --mode real
@@ -71,20 +74,20 @@ jobs:
         run: |
           python scripts/check_data_integrity.py
           python scripts/check_props.py
-          python scripts/build_shared_data_bundle.py --data-version "v6-${{ github.run_number }}-${{ github.run_attempt }}"
+          python scripts/build_shared_data_bundle.py --data-version "v7-${{ github.run_number }}-${{ github.run_attempt }}"
       - name: Sign shared-data provenance
         uses: actions/attest@v4
         with:
           subject-path: |
-            dist-shared-data/linelens-shared-data-v6.zip
+            dist-shared-data/linelens-shared-data-v7.zip
             dist-shared-data/shared-data-manifest.json
       - name: Publish stable data channel
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: data-channel-v6
-          name: LineLens v6 shared data channel
+          tag_name: data-channel-v7
+          name: LineLens v7 shared data channel
           prerelease: true
           make_latest: false
           files: |
-            dist-shared-data/linelens-shared-data-v6.zip
+            dist-shared-data/linelens-shared-data-v7.zip
             dist-shared-data/shared-data-manifest.json

@@ -92,7 +92,7 @@ def main() -> int:
         "hidden MLB card faces remain keyboard reachable",
     )
 
-    require("--ll-ink: #f3f6f5" in css, "primary text token is not the high-contrast v6 ink")
+    require("--ll-ink: #f3f6f5" in css, "primary text token is not the high-contrast v7 ink")
     require("clamp(" in css, "fluid sizing contract is missing")
     require(
         "Compact-window shell" in css

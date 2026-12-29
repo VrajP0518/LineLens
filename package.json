@@ -1,6 +1,6 @@
 {
   "name": "linelens-sports",
-  "version": "6.0.0",
+  "version": "7.0.0",
   "private": true,
   "description": "LineLens Sports desktop prediction dashboard",
   "scripts": {
@@ -12,7 +12,7 @@
     "build:web": "python scripts/build_web_dist.py",
     "app": "python scripts/local_server.py --port 4173",
     "app:dist": "npm run build:web && npx http-server dist-web -p 4174",
-    "check:js": "node --check app.js && node --check widget.js && node --check sprint5.js && node --check src/ui/data_contracts.js && node --check src/ui/live_scores.js && node --check src/ui/win_forecast.js && node --check src/ui/session_clock.js && node --check src/ui/watchlist_transfer.js",
+    "check:js": "node --check app.js && node --check widget.js && node --check sprint5.js && node --check src/ui/app_updates.js && node --check src/ui/data_contracts.js && node --check src/ui/live_scores.js && node --check src/ui/win_forecast.js && node --check src/ui/session_clock.js && node --check src/ui/watchlist_transfer.js",
     "check:design": "python scripts/check_design.py",
     "check:python": "python -m compileall src scripts",
     "demo:check": "python scripts/demo_check.py",
@@ -71,7 +71,7 @@
     "check:props": "python scripts/check_props.py",
     "check:integrity": "python scripts/check_data_integrity.py",
     "check:refresh": "python scripts/check_refresh_contract.py",
-    "check:v6": "python scripts/check_v6_contract.py",
+    "check:v7": "python scripts/check_v7_contract.py",
     "check:logos": "python scripts/check_logo_contract.py",
     "check:tauri:resources": "python scripts/verify_tauri_resources.py",
     "verify:release": "python scripts/verify_release.py",
@@ -84,7 +84,7 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.63.0",
-    "@tauri-apps/cli": "^2.0.0",
+    "@tauri-apps/cli": "^2.13.1",
     "http-server": "^14.1.1"
   },
   "dependencies": {

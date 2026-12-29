@@ -1,4 +1,4 @@
-const APP_VERSION = "v6";
+const APP_VERSION = "v7.0";
 const TRACKER_KEY = "linelens.tracker.v1";
 const SETTINGS_KEY = "linelens.settings.v1";
 const REFRESH_LOGS_KEY = "linelens.refreshLogs.v1";
@@ -378,7 +378,7 @@ const REFRESH_COMMANDS = {
     model_update: {
         label: "Approved Model Update",
         manual: "npm run update:models",
-        description: "Download, verify, and install the latest approved v6 model bundle without replacing the app.",
+        description: "Download, verify, and install the latest approved v7 model bundle without replacing the app.",
     },
     strategy_lab: {
         label: "Strategy Lab",
@@ -804,10 +804,15 @@ function applyDataPayload(kind, payload) {
     };
     if (directTargets[kind]) state[directTargets[kind]] = payload;
     if (kind === "live") {
-        // A slower shared-channel download must not roll back a direct score.
-        if (livePayloadAgeSeconds(state.live.payload) < livePayloadAgeSeconds(payload)) return;
+        // A delayed weekly snapshot can fill gaps without rolling back live scores.
+        if (livePayloadAgeSeconds(state.live.payload) < livePayloadAgeSeconds(payload)) {
+            mergeForecastRows(normalizeGames(payload));
+            return;
+        }
+        const previous = state.live.games;
         state.live.payload = payload;
         state.live.games = normalizeGames(payload);
+        mergeForecastRows(previous);
         state.live.stale = !livePayloadIsFresh(payload);
         state.live.error = state.live.stale ? "Live export is outside the freshness window; waiting for a direct refresh." : null;
         state.live.sourceStatus = normalizeMeta(payload).source_status || normalizeMeta(payload).refresh_mode || "unknown";
@@ -1456,7 +1461,8 @@ function ensureScoreboardDate(sport, dates = scoreboardAvailableDates(sport)) {
     if (current && dates.includes(current)) return current;
     const today = localDateIso();
     const selected = dates.includes(today) ? today : dates.find(date => date > today) || dates[dates.length - 1];
-    setScoreboardDateValue(sport, selected);
+    // Only explicit navigation should pin a date while the schedule is loading.
+    if (normalizedSportCode(sport) !== "NBA") setScoreboardDateValue(sport, selected);
     return selected;
 }
 
@@ -1669,6 +1675,89 @@ async function fetchDirectBrowserLiveScores() {
     return window.LineLensLive.fetchScores();
 }
 
+// The default ESPN scoreboard may still show yesterday or the previous NFL week.
+// Dated requests refresh records independently of both live scores and GitHub.
+const forecastRefresh = { active: null, day: "", nextCheck: 0, status: "" };
+
+function mergeForecastRows(rows) {
+    const key = game => `${game.sport}:${game.game_id}`;
+    const games = [...state.live.games];
+    const positions = new Map(games.map((game, i) => [key(game), i]));
+    for (const row of rows) {
+        if (!row.game_id || !["NBA", "NFL"].includes(row.sport)) continue;
+        const index = positions.get(key(row));
+        const current = games[index];
+        const time = Date.parse(row.fetched_at);
+        if (!Number.isFinite(time) || time > Date.now() || Date.now() - time > 86400000) continue;
+        if (current && Date.parse(current.fetched_at) >= time) continue;
+        if (row.status === "Scheduled") {
+            if (!window.LineLensForecast.estimate(row)) continue;
+            if (current && current.status !== "Scheduled") continue;
+        } else if (current?.status !== "Scheduled") continue;
+        if (current) games[index] = row;
+        else {
+            positions.set(key(row), games.length);
+            games.push(row);
+        }
+    }
+    state.live.games = games;
+    // Forecast lookups do not advance the live scoreboard's freshness clock.
+    if (state.live.payload) state.live.payload = { ...state.live.payload, games };
+}
+
+async function fetchForecastWeek(today) {
+    let failures = 0;
+    // Two dates at a time, starting with today. Each date queries just NBA and NFL.
+    for (let offset = 0; offset < 8; offset += 2) {
+        const results = await Promise.allSettled([offset, offset + 1].map(async days => {
+            const forecastDate = shiftDateOnly(today, days).replaceAll("-", "");
+            const payload = isTauriRefreshAvailable()
+                ? await tauriInvoke("fetch_live_scoreboards", { forecastDate })
+                : await window.LineLensLive.fetchScores(forecastDate);
+            return window.LineLensLive.normalize(payload);
+        }));
+        for (const result of results) {
+            if (result.status === "rejected") { failures += 2; continue; }
+            failures += result.value.metadata.warnings?.length || 0;
+            mergeForecastRows(result.value.games);
+        }
+        if (!offset) renderAll();
+    }
+    forecastRefresh.status = failures === 16 ? "offline" : failures ? "partial" : "ready";
+    forecastRefresh.nextCheck = Date.now() + (failures ? 5 : 60) * 60000;
+}
+
+function refreshForecasts(force = false) {
+    if (forecastRefresh.active) return forecastRefresh.active;
+    const today = window.LineLensLive.localDate(new Date());
+    if (!force && today === forecastRefresh.day && Date.now() < forecastRefresh.nextCheck) return;
+    if (forecastRefresh.day && forecastRefresh.day !== today) {
+        state.selected.forecastDay = null;
+        state.selected.picksDate = null;
+        state.selected.scoreboardDates.NBA = null;
+    }
+    forecastRefresh.day = today;
+    forecastRefresh.active = fetchForecastWeek(today).finally(() => {
+        forecastRefresh.active = null;
+        renderAll();
+    });
+    return forecastRefresh.active;
+}
+
+function startForecastUpdates() {
+    const check = () => {
+        refreshForecasts();
+        syncSharedData({ background: true, minimumIntervalMs: 15 * 60000 });
+    };
+    check();
+    window.setInterval(check, 60000);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) check(); });
+    window.addEventListener("online", () => {
+        forecastRefresh.nextCheck = 0;
+        check();
+    });
+}
+
 function applyDirectLivePayload(payload) {
     payload = window.LineLensLive.normalize(payload);
     const before = liveGames();
@@ -1709,7 +1798,6 @@ async function refreshLiveHeartbeat(options = {}) {
             try {
                 const payload = await tauriInvoke("fetch_live_scoreboards", {});
                 const count = applyDirectLivePayload(payload);
-                syncSharedData({ background: true, minimumIntervalMs: 15 * 60 * 1000 });
                 state.liveRefresh.lastError = null;
                 state.liveRefresh.lastStatus = state.live.warnings.length ? "partial" : "fresh";
                 state.liveRefresh.lastMessage = `Direct live score feeds updated; ${count} games loaded.`;
@@ -1789,7 +1877,7 @@ function startLiveHeartbeat() {
     state.liveRefresh.lastStatus = refreshAvailable ? "waiting" : "cached";
     state.liveRefresh.lastMessage = refreshAvailable
         ? isTauriRefreshAvailable()
-            ? `Live score feeds refresh directly every ${effectiveSeconds} seconds; predictions remain on the approved data channel.`
+            ? `Live scores refresh every ${effectiveSeconds} seconds. Upcoming NBA and NFL forecasts update hourly.`
             : `Public scoreboards refresh every ${seconds}s while the app is open.`
         : `Public scoreboards are unavailable in this environment; showing cached data.`;
     state.liveRefresh.intervalId = window.setInterval(() => {
@@ -3094,6 +3182,10 @@ async function loadAll() {
     renderAll();
     setAppLoading("Done.", "", 94);
     finishAppLoading();
+    if (isTauriRefreshAvailable()) {
+        window.LineLensUpdates.start(tauriInvoke, showToast, () =>
+            state.refreshRuntime.active || state.sharedDataRuntime.active);
+    }
 
     const modes = [`NFL ${dataMode(state.nfl.payload, state.nfl.games)}`, `MLB ${dataMode(state.mlb.payload, state.mlb.games)}`, `WNBA ${dataMode(state.wnba.payload, state.wnba.games)}`];
     setStatus(allGames().length ? "" : `No predictions loaded. ${modes.join(" / ")}.`, allGames().length ? "success" : "warning");
@@ -3109,19 +3201,7 @@ async function loadAll() {
                     : "Local refresh bridge detected; background refresh is enabled."
                 : "Showing bundled exports. Start npm run app to enable local command refresh.";
             renderAll();
-            if (state.refreshRuntime.available) {
-                if (isTauriRefreshAvailable()) {
-                    syncSharedData({ background: true, force: true }).then(result => {
-                        if (!result?.success) refreshLiveHeartbeat({ background: true, source: "startup-fallback" });
-                    });
-                } else {
-                    // A full model rebuild on every page load was the source
-                    // of long background stalls. Live scores are the only
-                    // startup refresh that needs to run automatically; the
-                    // full refresh remains available from Settings.
-                    refreshLiveHeartbeat({ background: true, source: "startup" });
-                }
-            }
+            startForecastUpdates();
         }
     }).catch(() => {});
     startLiveHeartbeat();
@@ -3196,7 +3276,7 @@ async function syncSharedData(options = {}) {
     }
     state.sharedDataRuntime.active = true;
     state.sharedDataRuntime.lastCheckedAt = new Date().toISOString();
-    state.sharedDataRuntime.message = "Checking the approved v6 shared data channel...";
+    state.sharedDataRuntime.message = "Checking the approved v7 shared data channel...";
     if (!options.background) showToast("Checking for approved sports data...");
     if (state.selected.view === "settings") renderSettings();
     try {
@@ -3204,7 +3284,7 @@ async function syncSharedData(options = {}) {
         state.sharedDataRuntime.lastResult = result;
         state.sharedDataRuntime.message = result.message || "Approved shared data check completed.";
         if (result.success) {
-            await loadAllAfterRefresh();
+            if (result.updated || !options.background) await loadAllAfterRefresh();
             state.refreshRuntime.lastSuccessAt = result.generated_at || new Date().toISOString();
             if (!options.background) showToast(result.updated ? "Approved sports data installed" : "Shared sports data is current");
         }
@@ -3865,7 +3945,7 @@ function renderCommandPalette({ focusInput = false } = {}) {
                 <footer class="command-palette__footer">
                     <span><kbd>↑</kbd><kbd>↓</kbd> Move</span>
                     <span><kbd>Enter</kbd> Open</span>
-                    <span class="command-palette__brand">LineLens <b>v6</b></span>
+                    <span class="command-palette__brand">LineLens <b>${APP_VERSION}</b></span>
                 </footer>
             </section>
         </div>
@@ -4825,11 +4905,9 @@ function ensurePicksDate(rows = universalPickRows()) {
     rows = sportPickRows(rows);
     const dates = uniqueSortedStrings(rows.map(gameIsoDate).filter(Boolean), "asc");
     if (!dates.length) return null;
-    if (!dates.includes(state.selected.picksDate)) {
-        const today = localDateIso();
-        state.selected.picksDate = dates.includes(today) ? today : dates.find(date => date > today) || dates[dates.length - 1];
-    }
-    return state.selected.picksDate;
+    if (dates.includes(state.selected.picksDate)) return state.selected.picksDate;
+    const today = localDateIso();
+    return dates.includes(today) ? today : dates.find(date => date > today) || dates[dates.length - 1];
 }
 
 function movePicksDate(delta) {
@@ -5357,11 +5435,16 @@ function renderHome() {
     const league = leagues.includes(state.selected.forecastLeague) ? state.selected.forecastLeague : "all";
     const visible = slate.filter(game => league === "all" || league === game.sport);
     const dateLabel = formatDateOnly(day, { weekday: "long", month: "long", day: "numeric" });
+    const forecastStatus = forecastRefresh.active ? "Updating forecasts…" :
+        forecastRefresh.status === "offline" ? "Forecast feed offline · retrying in 5 min" :
+        forecastRefresh.status === "partial" ? "Partial update · retrying in 5 min" :
+        forecastRefresh.status === "ready" ? "NBA and NFL forecasts update hourly" : "";
     const dayTitle = day === today ? "Today" : formatDateOnly(day, {month:"short",day:"numeric"});
     const dayButton = (target, label, icon) => `<button type="button" data-forecast-day="${target || ""}" aria-label="${label}" ${target ? "" : "disabled"}>${deskIcon(icon)}</button>`;
     $("#view-home").innerHTML = `<div class="edition-home">
         <header class="desk-heading">
-            <div><h2>Win forecasts</h2><div class="edition-dateline"><time datetime="${day}">${escapeHtml(dateLabel)}</time></div></div>
+            <div><h2>Win forecasts</h2><div class="edition-dateline"><time datetime="${day}">${escapeHtml(dateLabel)}</time>
+                ${forecastStatus ? `<small>${forecastStatus}</small>` : ""}</div></div>
             <div class="desk-actions">
                 <div class="desk-date" role="group" aria-label="Forecast dates">
                     ${dayButton(dates[index - 1], "Previous forecast date", "prev")}
@@ -9180,8 +9263,8 @@ function renderSettings() {
         ${window.LineLensSprint5 ? window.LineLensSprint5.renderPreferences(state) : ""}
         ${renderTrustCenter()}
         <details class="settings-disclosure">
-            <summary><span>Updates</span><small>Shared data, live scores, and model versions</small></summary>
-            <div class="settings-disclosure__body">${renderSharedDataPanel()}${renderLiveReliabilityPanel()}${renderModelUpdatePanel()}</div>
+            <summary><span>Updates</span><small>App, shared data, live scores, and model versions</small></summary>
+            <div class="settings-disclosure__body">${isTauriRefreshAvailable() ? window.LineLensUpdates.panel(APP_VERSION) : ""}${renderSharedDataPanel()}${renderLiveReliabilityPanel()}${renderModelUpdatePanel()}</div>
         </details>
         <details class="settings-disclosure">
             <summary><span>Developer tools</span><small>Local keys, diagnostics, refresh commands, and runtime details</small></summary>
@@ -9283,7 +9366,7 @@ function renderModelUpdatePanel() {
     const update = state.modelUpdateStatus || {};
     const status = update.status || "not checked";
     const tone = status === "installed" ? "success" : status === "failed" ? "warning" : "info";
-    return `<section class="panel model-update-panel"><header class="section-header"><div><p class="eyebrow">Approved model channel</p><h2>Update models without reinstalling LineLens</h2><p class="muted">The desktop client accepts only the v6 release channel, verifies the bundle SHA-256 and every approved file, rejects unexpected paths, and keeps a local backup before installation.</p></div><span class="chip chip--soft">${escapeHtml(status)}</span></header><div class="settings-grid"><div class="setting-row"><strong>Installed model channel</strong><span>${escapeHtml(update.model_version || "Bundled with app")}</span><code>${escapeHtml(update.commit_sha || "No standalone update installed")}</code></div><div class="setting-row"><strong>Last check</strong><span>${escapeHtml(timestamp(update.checked_at) || "Never")}</span><code>${escapeHtml(update.provenance?.provider || "GitHub signed provenance required for published bundles")}</code></div></div><div class="report-actions"><button class="btn btn--primary" type="button" data-refresh-command="model_update">Check for approved model update</button><button class="btn" type="button" data-external-link="https://github.com/VrajP0518/LineLens/attestations">Verify provenance</button></div><p class="data-status" data-variant="${tone}">${escapeHtml(update.message || "No separate model-channel update has been installed on this client.")}</p></section>`;
+    return `<section class="panel model-update-panel"><header class="section-header"><div><p class="eyebrow">Approved model channel</p><h2>Update models without reinstalling LineLens</h2><p class="muted">The desktop client accepts only the v7 release channel, verifies the bundle SHA-256 and every approved file, rejects unexpected paths, and keeps a local backup before installation.</p></div><span class="chip chip--soft">${escapeHtml(status)}</span></header><div class="settings-grid"><div class="setting-row"><strong>Installed model channel</strong><span>${escapeHtml(update.model_version || "Bundled with app")}</span><code>${escapeHtml(update.commit_sha || "No standalone update installed")}</code></div><div class="setting-row"><strong>Last check</strong><span>${escapeHtml(timestamp(update.checked_at) || "Never")}</span><code>${escapeHtml(update.provenance?.provider || "GitHub signed provenance required for published bundles")}</code></div></div><div class="report-actions"><button class="btn btn--primary" type="button" data-refresh-command="model_update">Check for approved model update</button><button class="btn" type="button" data-external-link="https://github.com/VrajP0518/LineLens/attestations">Verify provenance</button></div><p class="data-status" data-variant="${tone}">${escapeHtml(update.message || "No separate model-channel update has been installed on this client.")}</p></section>`;
 }
 
 function renderSharedDataPanel() {
@@ -9298,16 +9381,16 @@ function renderSharedDataPanel() {
                 <div>
                     <p class="eyebrow">Automatic data delivery</p>
                     <h2 id="shared-data-title">Scores, odds, props, and predictions just work</h2>
-                    <p class="muted">GitHub Actions uses the repository secrets to create a sanitized v6 data bundle. Installed clients verify its channel, size, SHA-256 hashes, and exact file list before replacing local data.</p>
+                    <p class="muted">GitHub Actions uses the repository secrets to create a sanitized v7 data bundle. Installed clients verify its channel, size, SHA-256 hashes, and exact file list before replacing local data.</p>
                 </div>
                 <span class="chip chip--soft">${active ? "Checking" : ready ? "Connected" : "Bundled fallback"}</span>
             </header>
             <div class="settings-grid">
-                <div class="setting-row"><strong>Installed data</strong><span>${escapeHtml(status.data_version || "Bundled with app")}</span><code>${escapeHtml(status.channel || "data-v6")}</code></div>
+                <div class="setting-row"><strong>Installed data</strong><span>${escapeHtml(status.data_version || "Bundled with app")}</span><code>${escapeHtml(status.channel || "data-v7")}</code></div>
                 <div class="setting-row"><strong>Published</strong><span>${escapeHtml(timestamp(status.generated_at) || "Bundled release data")}</span><code>${escapeHtml(status.commit_sha || "No standalone update installed")}</code></div>
                 <div class="setting-row"><strong>Last channel check</strong><span>${escapeHtml(timestamp(status.checked_at || state.sharedDataRuntime.lastCheckedAt) || "Not checked yet")}</span><code>Provider keys are never downloaded</code></div>
             </div>
-            <div class="report-actions"><button class="btn btn--primary" type="button" data-sync-shared-data ${active || !isTauriRefreshAvailable() ? "disabled" : ""}>${active ? "Checking..." : "Check for fresh data"}</button><button class="btn" type="button" data-external-link="https://github.com/VrajP0518/LineLens/releases/tag/data-channel-v6">Open data channel</button></div>
+            <div class="report-actions"><button class="btn btn--primary" type="button" data-sync-shared-data ${active || !isTauriRefreshAvailable() ? "disabled" : ""}>${active ? "Checking..." : "Check for fresh data"}</button><button class="btn" type="button" data-external-link="https://github.com/VrajP0518/LineLens/releases/tag/data-channel-v7">Open data channel</button></div>
             <p class="data-status" data-variant="${tone}">${escapeHtml(state.sharedDataRuntime.message || status.message || "Bundled exports remain available if the shared channel cannot be reached.")}</p>
         </section>
     `;
@@ -10013,13 +10096,15 @@ document.addEventListener("click", event => {
             heartbeatButton.disabled = true;
             heartbeatButton.setAttribute("aria-busy", "true");
             if (!heartbeatButton.classList.contains("desk-refresh")) heartbeatButton.textContent = "Refreshing...";
-            refreshLiveHeartbeat({ force: true, source: "manual" }).then(() => {
+            Promise.all([refreshLiveHeartbeat({ force: true, source: "manual" }), refreshForecasts(true)]).then(() => {
                 if (heartbeatButton.isConnected) {
                     heartbeatButton.disabled = false;
                     heartbeatButton.innerHTML = label;
                     heartbeatButton.removeAttribute("aria-busy");
                 }
-                showToast(state.liveRefresh.lastStatus === "fresh" ? "Scores and forecasts refreshed." :
+                showToast(forecastRefresh.status === "offline" ? "Forecast feed unavailable. Showing saved data." :
+                    forecastRefresh.status === "partial" ? "Some forecast dates could not update. Showing available picks." :
+                    state.liveRefresh.lastStatus === "fresh" ? "Scores and forecasts refreshed." :
                     state.liveRefresh.lastStatus === "partial" ? "Some leagues did not update. Check the game details for data times." :
                     "Refresh unavailable. Showing saved data.");
             });

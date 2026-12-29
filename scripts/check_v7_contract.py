@@ -1,4 +1,4 @@
-"""Validate v6 desktop, schedule-state, color, box-score, and retraining contracts."""
+"""Validate v7 desktop, schedule-state, color, box-score, and retraining contracts."""
 
 from __future__ import annotations
 
@@ -25,11 +25,11 @@ def scheduled_espn_fixture() -> dict:
         "linescores": [{"value": 0}, {"value": 0}],
     }
     return {
-        "id": "v6-scheduled-test",
+        "id": "v7-scheduled-test",
         "date": "2099-08-19T23:07:00Z",
         "competitions": [
             {
-                "id": "v6-scheduled-test",
+                "id": "v7-scheduled-test",
                 "date": "2099-08-19T23:07:00Z",
                 "status": {
                     "period": 1,
@@ -47,8 +47,8 @@ def scheduled_espn_fixture() -> dict:
 def main() -> int:
     config = json.loads((ROOT / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
     window = config["app"]["windows"][0]
-    require(config["version"] == "6.0.0", "Tauri semver must be 6.0.0")
-    require(window["width"] >= 1480 and window["height"] >= 940, "default desktop window is not the larger v6 size")
+    require(config["version"].startswith("7."), "Tauri semver must be 7.x")
+    require(window["width"] >= 1480 and window["height"] >= 940, "default desktop window is not the larger v7 size")
 
     rust = (ROOT / "src-tauri" / "src" / "lib.rs").read_text(encoding="utf-8")
     require("CREATE_NO_WINDOW" in rust and "background_command" in rust, "Windows refresh process is not hidden")
@@ -89,8 +89,9 @@ def main() -> int:
     shared_data_restore = (ROOT / "scripts" / "restore_shared_data_bundle.py").read_text(encoding="utf-8")
     dpi_workflow = (ROOT / ".github" / "workflows" / "dpi-visual-audit.yml").read_text(encoding="utf-8")
     all_workflows = "\n".join(path.read_text(encoding="utf-8") for path in (ROOT / ".github" / "workflows").glob("*.yml"))
-    require('const APP_VERSION = "v6"' in app, "visible app version is not v6")
-    require("version: APP_VERSION" in app, "loaded runtime metadata can override the visible v6 app version")
+    from src.shared.version import APP_VERSION
+    require(f'const APP_VERSION = "{APP_VERSION}"' in app, "visible app version is not v7")
+    require("version: APP_VERSION" in app, "loaded runtime metadata can override the visible v7 app version")
     require("renderGameCastBoxScore" in app and "gamecast-box-score" in css, "box-score UI contract is missing")
     require("renderGameCastPlayerStats" in app and "player_box_score" in (ROOT / "scripts" / "live_scores.py").read_text(encoding="utf-8"), "player box-score contract is missing")
     require(
@@ -127,8 +128,8 @@ def main() -> int:
         and all(new in all_workflows for new in ("actions/checkout@v6", "actions/setup-node@v6", "actions/setup-python@v6", "actions/upload-artifact@v6")),
         "one or more first-party workflows still depend on a deprecated Node 20 action line",
     )
-    require("model-channel-v6" in model_channel and "actions/attest@v4" in model_channel, "approved model channel is missing")
-    require("sync_shared_data" in rust and "data-channel-v6" in rust, "native shared-data updater is missing")
+    require("model-channel-v7" in model_channel and "actions/attest@v4" in model_channel, "approved model channel is missing")
+    require("sync_shared_data" in rust and "data-channel-v7" in rust, "native shared-data updater is missing")
     require(
         "installed_shared_data_identity" in rust and '"bundle_sha256"' in rust,
         "shared-data updater does not invalidate rerun bundles by hash",
@@ -173,7 +174,7 @@ def main() -> int:
     require("restore_shared_data_bundle.py" in shared_data_channel and "exactly match" in shared_data_restore, "shared-data workflow does not preserve verified channel state")
     require("1.25" in (ROOT / "scripts" / "windows_dpi_audit.ps1").read_text(encoding="utf-8") and "windows-latest" in dpi_workflow, "Windows DPI audit contract is missing")
 
-    print("PASS: LineLens v6 desktop, schedule, color, record, box-score, and retraining contracts")
+    print("PASS: LineLens v7 desktop, schedule, color, record, box-score, and retraining contracts")
     return 0
 
 

@@ -1,4 +1,4 @@
-"""Install a verified LineLens v6 model bundle from the approved release channel."""
+"""Install a verified LineLens v7 model bundle from the approved release channel."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_MANIFEST_URL = "https://github.com/VrajP0518/LineLens/releases/download/model-channel-v6/model-manifest.json"
+DEFAULT_MANIFEST_URL = "https://github.com/VrajP0518/LineLens/releases/download/model-channel-v7/model-manifest.json"
 STATUS_JSON = ROOT / "data" / "models" / "model_update_status.json"
 STATUS_JS = ROOT / "data" / "models" / "model_update_status.js"
 MAX_DOWNLOAD_BYTES = 250 * 1024 * 1024
@@ -51,7 +51,7 @@ def sha256(path: Path) -> str:
 
 
 def download(url: str, destination: Path, limit: int = MAX_DOWNLOAD_BYTES) -> None:
-    request = urllib.request.Request(url, headers={"User-Agent": "LineLens-v6-model-updater"})
+    request = urllib.request.Request(url, headers={"User-Agent": "LineLens-v7-model-updater"})
     with urllib.request.urlopen(request, timeout=60) as response, destination.open("wb") as output:  # noqa: S310 - HTTPS URL is allowlisted by the manifest channel.
         declared = int(response.headers.get("Content-Length") or 0)
         if declared > limit:
@@ -71,7 +71,7 @@ def write_status(status: str, message: str, manifest: dict[str, Any] | None = No
         "checked_at": utc_now(),
         "model_version": (manifest or {}).get("model_version"),
         "commit_sha": (manifest or {}).get("commit_sha"),
-        "channel": (manifest or {}).get("channel", "v6"),
+        "channel": (manifest or {}).get("channel", "v7"),
         "provenance": (manifest or {}).get("provenance"),
     }
     STATUS_JSON.parent.mkdir(parents=True, exist_ok=True)
@@ -80,10 +80,10 @@ def write_status(status: str, message: str, manifest: dict[str, Any] | None = No
 
 
 def validate_manifest(manifest: dict[str, Any]) -> list[dict[str, Any]]:
-    if manifest.get("schema_version") != 1 or manifest.get("channel") != "v6" or manifest.get("app_major") != 6:
-        raise ValueError("Manifest is not an approved LineLens v6 model channel manifest.")
+    if manifest.get("schema_version") != 1 or manifest.get("channel") != "v7" or manifest.get("app_major") != 7:
+        raise ValueError("Manifest is not an approved LineLens v7 model channel manifest.")
     bundle = manifest.get("bundle") or {}
-    if not str(bundle.get("url") or "").startswith("https://github.com/VrajP0518/LineLens/releases/download/model-channel-v6/"):
+    if not str(bundle.get("url") or "").startswith("https://github.com/VrajP0518/LineLens/releases/download/model-channel-v7/"):
         raise ValueError("Bundle URL is outside the approved LineLens release channel.")
     if len(str(bundle.get("sha256") or "")) != 64:
         raise ValueError("Bundle hash is missing or invalid.")

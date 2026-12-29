@@ -1,4 +1,4 @@
-"""Build the sanitized LineLens v6 shared-data channel bundle."""
+"""Build the sanitized LineLens v7 shared-data channel bundle."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CHANNEL_BASE = "https://github.com/VrajP0518/LineLens/releases/download/data-channel-v6"
+CHANNEL_BASE = "https://github.com/VrajP0518/LineLens/releases/download/data-channel-v7"
 SHARED_FILES = [
     "data/refresh_status.json",
     "data/live/live_heartbeat.json",
@@ -55,7 +55,7 @@ def sha256(path: Path) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", default="dist-shared-data")
-    parser.add_argument("--data-version", default=os.getenv("DATA_VERSION") or datetime.now(timezone.utc).strftime("v6-%Y%m%d-%H%M%S"))
+    parser.add_argument("--data-version", default=os.getenv("DATA_VERSION") or datetime.now(timezone.utc).strftime("v7-%Y%m%d-%H%M%S"))
     parser.add_argument("--commit-sha", default=os.getenv("GITHUB_SHA") or "local")
     args = parser.parse_args()
 
@@ -76,7 +76,7 @@ def main() -> int:
     if not output.is_absolute():
         output = ROOT / output
     output.mkdir(parents=True, exist_ok=True)
-    archive = output / "linelens-shared-data-v6.zip"
+    archive = output / "linelens-shared-data-v7.zip"
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as package:
         for path in paths:
             name = path.relative_to(ROOT).as_posix()
@@ -90,8 +90,8 @@ def main() -> int:
     ]
     manifest = {
         "schema_version": 1,
-        "channel": "data-v6",
-        "app_major": 6,
+        "channel": "data-v7",
+        "app_major": 7,
         "data_version": args.data_version,
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
         "commit_sha": args.commit_sha,

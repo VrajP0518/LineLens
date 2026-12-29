@@ -12,7 +12,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CHANNEL_BASE = "https://github.com/VrajP0518/LineLens/releases/download/model-channel-v6"
+CHANNEL_BASE = "https://github.com/VrajP0518/LineLens/releases/download/model-channel-v7"
 
 
 def sha256(path: Path) -> str:
@@ -31,12 +31,12 @@ def artifact_paths() -> list[Path]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", default="dist-models")
-    parser.add_argument("--model-version", default=os.getenv("MODEL_VERSION") or datetime.now(timezone.utc).strftime("v6-%Y%m%d-%H%M%S"))
+    parser.add_argument("--model-version", default=os.getenv("MODEL_VERSION") or datetime.now(timezone.utc).strftime("v7-%Y%m%d-%H%M%S"))
     parser.add_argument("--commit-sha", default=os.getenv("GITHUB_SHA") or "local")
     args = parser.parse_args()
     output = ROOT / args.output_dir
     output.mkdir(parents=True, exist_ok=True)
-    archive = output / "linelens-models-v6.zip"
+    archive = output / "linelens-models-v7.zip"
     paths = artifact_paths()
     if not paths:
         raise SystemExit("No model artifacts were found.")
@@ -51,8 +51,8 @@ def main() -> int:
     ]
     manifest = {
         "schema_version": 1,
-        "channel": "v6",
-        "app_major": 6,
+        "channel": "v7",
+        "app_major": 7,
         "model_version": args.model_version,
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
         "commit_sha": args.commit_sha,

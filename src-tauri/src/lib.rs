@@ -10,6 +10,46 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::Manager;
+use tauri_plugin_updater::{Update, UpdaterExt};
+
+// The webview never supplies a download URL, key, installer path or bytes.
+#[derive(Default)]
+struct PendingUpdate(Mutex<Option<(Update, Vec<u8>)>>);
+
+#[tauri::command]
+async fn check_app_update(
+    app: tauri::AppHandle,
+    pending: tauri::State<'_, PendingUpdate>,
+) -> Result<Option<String>, String> {
+    if cfg!(debug_assertions) || !cfg!(windows) {
+        return Err("Automatic updates require a Windows release build.".into());
+    }
+    let updater = app.updater_builder()
+        .timeout(std::time::Duration::from_secs(300))
+        .build().map_err(|error| error.to_string())?;
+    let Some(update) = updater.check().await.map_err(|error| error.to_string())? else {
+        return Ok(None);
+    };
+    if !update.download_url.as_str().starts_with(
+        "https://github.com/VrajP0518/LineLens/releases/download/",
+    ) {
+        return Err("Unexpected LineLens installer location.".into());
+    }
+    // Tauri verifies the signature with the embedded public key before returning.
+    let bytes = update.download(|_, _| {}, || {}).await.map_err(|error| error.to_string())?;
+    let version = update.version.clone();
+    *pending.0.lock().map_err(|_| "Update lock unavailable")? = Some((update, bytes));
+    Ok(Some(version))
+}
+
+#[tauri::command]
+async fn install_app_update(pending: tauri::State<'_, PendingUpdate>) -> Result<(), String> {
+    let _guard = REFRESH_PROCESS_LOCK.get_or_init(|| Mutex::new(()))
+        .try_lock().map_err(|_| "A data refresh is in progress.")?;
+    let (update, bytes) = pending.0.lock().map_err(|_| "Update lock unavailable")?
+        .take().ok_or("No verified update is waiting.")?;
+    update.install(bytes).map_err(|error| error.to_string())
+}
 
 #[derive(Serialize)]
 struct CommandResult {
@@ -70,9 +110,9 @@ struct RuntimeDiagnostics {
 }
 
 const RUNTIME_VERSION_FILE: &str = ".linelens-runtime-version";
-const SHARED_DATA_MANIFEST_URL: &str = "https://github.com/VrajP0518/LineLens/releases/download/data-channel-v6/shared-data-manifest.json";
+const SHARED_DATA_MANIFEST_URL: &str = "https://github.com/VrajP0518/LineLens/releases/download/data-channel-v7/shared-data-manifest.json";
 const SHARED_DATA_CHANNEL_PREFIX: &str =
-    "https://github.com/VrajP0518/LineLens/releases/download/data-channel-v6/";
+    "https://github.com/VrajP0518/LineLens/releases/download/data-channel-v7/";
 const SHARED_DATA_MAX_BYTES: usize = 100 * 1024 * 1024;
 const PROVIDER_KEY_NAMES: [&str; 3] = ["ODDS_API_KEY", "SHARP_ODDS_API_KEY", "PROPLINE_API_KEY"];
 static RUNTIME_SEED_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -113,7 +153,7 @@ struct SharedDataResult {
     message: String,
 }
 
-fn espn_live_scoreboards_inner() -> Result<serde_json::Value, String> {
+fn espn_live_scoreboards_inner(forecast_date: Option<String>) -> Result<serde_json::Value, String> {
     let feeds = [
         ("MLB", "baseball", "mlb"),
         ("NFL", "football", "nfl"),
@@ -122,9 +162,22 @@ fn espn_live_scoreboards_inner() -> Result<serde_json::Value, String> {
         ("NHL", "hockey", "nhl"),
         ("SOCCER", "soccer", "fifa.world"),
     ];
+    let (feeds, query) = match forecast_date {
+        Some(day) => {
+            if day.len() != 8 || !day.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("Expected an ESPN schedule date in YYYYMMDD format.".into());
+            }
+            let leagues = feeds
+                .into_iter()
+                .filter(|(sport, _, _)| matches!(*sport, "NBA" | "NFL"))
+                .collect::<Vec<_>>();
+            (leagues, format!("&dates={day}"))
+        }
+        None => (feeds.to_vec(), String::new()),
+    };
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(8))
-        .user_agent("LineLens-v6-live-score-client")
+        .user_agent("LineLens-v7-live-score-client")
         .build()
         .map_err(|error| error.to_string())?;
     let mut games = Vec::new();
@@ -135,8 +188,8 @@ fn espn_live_scoreboards_inner() -> Result<serde_json::Value, String> {
     let responses = std::thread::scope(|scope| {
         let jobs: Vec<_> = feeds.iter().map(|&(sport, category, league)| {
             let client = &client;
+            let url = format!("https://site.api.espn.com/apis/site/v2/sports/{category}/{league}/scoreboard?limit=1000{query}");
             (sport, scope.spawn(move || -> Result<serde_json::Value, String> {
-                let url = format!("https://site.api.espn.com/apis/site/v2/sports/{category}/{league}/scoreboard?limit=1000");
                 let response = client.get(url).send().and_then(|value| value.error_for_status()).map_err(|error| error.to_string())?;
                 let bytes = response.bytes().map_err(|error| error.to_string())?;
                 serde_json::from_slice(&bytes).map_err(|error| error.to_string())
@@ -307,8 +360,8 @@ fn espn_live_scoreboards_inner() -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
-async fn fetch_live_scoreboards() -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(espn_live_scoreboards_inner)
+async fn fetch_live_scoreboards(forecast_date: Option<String>) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || espn_live_scoreboards_inner(forecast_date))
         .await
         .map_err(|error| format!("Live scoreboard task failed: {error}"))?
 }
@@ -644,7 +697,7 @@ fn sha256_file(path: &Path) -> Result<String, String> {
 fn download_shared_bytes(url: &str, maximum: usize) -> Result<Vec<u8>, String> {
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
-        .user_agent("LineLens-v6-shared-data-client")
+        .user_agent("LineLens-v7-shared-data-client")
         .build()
         .map_err(|error| error.to_string())?;
     let response = client
@@ -690,7 +743,7 @@ fn write_shared_data_status(
         "checked_at": timestamp(),
         "commit_sha": commit_sha,
         "bundle_sha256": bundle_sha256,
-        "channel": "data-v6",
+        "channel": "data-v7",
         "message": result.message,
         "contains_api_keys": false,
     });
@@ -720,8 +773,8 @@ fn sync_shared_data_inner(app: &tauri::AppHandle) -> Result<SharedDataResult, St
     let manifest_bytes = download_shared_bytes(SHARED_DATA_MANIFEST_URL, 2 * 1024 * 1024)?;
     let manifest: SharedDataManifest =
         serde_json::from_slice(&manifest_bytes).map_err(|error| error.to_string())?;
-    if manifest.schema_version != 1 || manifest.channel != "data-v6" || manifest.app_major != 6 {
-        return Err("Shared data manifest is not an approved LineLens v6 channel.".to_string());
+    if manifest.schema_version != 1 || manifest.channel != "data-v7" || manifest.app_major != 7 {
+        return Err("Shared data manifest is not an approved LineLens v7 channel.".to_string());
     }
     if !manifest.bundle.url.starts_with(SHARED_DATA_CHANNEL_PREFIX)
         || manifest.bundle.sha256.len() != 64
@@ -1454,7 +1507,11 @@ async fn focus_main_window(app: tauri::AppHandle) -> Result<(), String> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(PendingUpdate::default())
         .invoke_handler(tauri::generate_handler![
+            check_app_update,
+            install_app_update,
             sync_shared_data,
             fetch_live_scoreboards,
             run_refresh_command,

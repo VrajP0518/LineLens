@@ -831,7 +831,8 @@ def fetch_espn_games(
     requests_to_make = [
         (day, sport)
         for day in date_range(start_date, end_date)
-        for sport in ("MLB", "SOCCER", "NBA", "NHL", "WNBA")
+        # The undated NFL scoreboard can still show last week's finals.
+        for sport in ("MLB", "SOCCER", "NBA", "NFL", "NHL", "WNBA")
     ]
 
     # These feeds are independent. Serial requests made an unavailable
@@ -857,16 +858,6 @@ def fetch_espn_games(
             row = game_from_espn_event(event, sport, mlb_predictions, nfl_predictions, wnba_predictions)
             if row:
                 games.append(row)
-
-    try:
-        payload = espn_scoreboard("NFL")
-        for event in payload.get("events", []):
-            row = game_from_espn_event(event, "NFL", mlb_predictions, nfl_predictions, wnba_predictions)
-            row_date = parse_iso_date(str(row.get("game_date") or "")) if row and row.get("game_date") else None
-            if row and row_date and start_date <= row_date <= end_date:
-                games.append(row)
-    except Exception as error:  # noqa: BLE001 - NFL can fall back to exports.
-        warnings.append(f"ESPN NFL scoreboard failed: {error}")
 
     return games, warnings
 

@@ -121,17 +121,17 @@ jobs:
           npm run check:data
           npm run check:props
           npm run check:logos
-          npm run check:v6
+          npm run check:v7
 
       - name: Build reviewable model bundle
-        run: python scripts/build_model_bundle.py --output-dir dist-models --model-version "v6-pr-${{ github.run_number }}"
+        run: python scripts/build_model_bundle.py --output-dir dist-models --model-version "v7-pr-${{ github.run_number }}"
 
       - name: Build manual review fallback
         shell: bash
         run: |
           git diff --binary -- models data/models data/reports data/predictions data/tracking/model_record.json > dist-models/retraining-review.patch
           {
-            echo "LineLens v6 retraining review fallback"
+            echo "LineLens v7 retraining review fallback"
             echo "Run: ${GITHUB_RUN_ID} / attempt ${GITHUB_RUN_ATTEMPT}"
             echo "Commit: ${GITHUB_SHA}"
             echo "Apply only after reviewing model comparison, holdout log loss, Brier score, calibration, and drift alerts."
@@ -143,13 +143,13 @@ jobs:
         uses: actions/attest@v4
         with:
           subject-path: |
-            dist-models/linelens-models-v6.zip
+            dist-models/linelens-models-v7.zip
             dist-models/model-manifest.json
 
       - name: Upload retraining audit artifact
         uses: actions/upload-artifact@v6
         with:
-          name: linelens-v6-retraining-${{ github.run_number }}
+          name: linelens-v7-retraining-${{ github.run_number }}
           path: |
             models/*.joblib
             data/models/*
@@ -167,10 +167,10 @@ jobs:
         continue-on-error: true
         uses: peter-evans/create-pull-request@v8
         with:
-          branch: automation/model-retraining-v6
+          branch: automation/model-retraining-v7
           delete-branch: true
           commit-message: "chore(models): refresh trained artifacts"
-          title: "chore(models): review automated v6 retraining"
+          title: "chore(models): review automated v7 retraining"
           body: |
             Automated chronological LineLens retraining.
 
@@ -193,12 +193,12 @@ jobs:
         if: always() && (steps.pr_permission.outputs.allowed != 'true' || steps.create_review_pr.outcome == 'failure')
         shell: bash
         run: |
-          echo "::warning::Automatic review PR was unavailable. The signed linelens-v6-retraining-${GITHUB_RUN_NUMBER} artifact contains the complete model bundle, drift report, and retraining-review.patch."
+          echo "::warning::Automatic review PR was unavailable. The signed linelens-v7-retraining-${GITHUB_RUN_NUMBER} artifact contains the complete model bundle, drift report, and retraining-review.patch."
           {
             echo "### Manual model review required"
             echo ""
             echo "Retraining and validation completed, but GitHub did not create the review PR."
-            echo "Download the signed \`linelens-v6-retraining-${GITHUB_RUN_NUMBER}\` artifact from this run."
+            echo "Download the signed \`linelens-v7-retraining-${GITHUB_RUN_NUMBER}\` artifact from this run."
             echo "Review \`data/reports/model_drift_alerts.md\`, the holdout metrics, and \`dist-models/retraining-review.patch\` before applying anything."
             echo "No model was promoted or published automatically."
           } >> "$GITHUB_STEP_SUMMARY"

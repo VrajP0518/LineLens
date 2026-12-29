@@ -14,7 +14,7 @@ permissions:
   attestations: write
 
 concurrency:
-  group: linelens-model-channel-v6
+  group: linelens-model-channel-v7
   cancel-in-progress: false
 
 jobs:
@@ -27,20 +27,20 @@ jobs:
         with:
           python-version: "3.11"
       - name: Build hash-locked bundle
-        run: python scripts/build_model_bundle.py --output-dir dist-models --model-version "v6-${{ github.run_number }}"
+        run: python scripts/build_model_bundle.py --output-dir dist-models --model-version "v7-${{ github.run_number }}"
       - name: Sign published artifacts
         uses: actions/attest@v4
         with:
           subject-path: |
-            dist-models/linelens-models-v6.zip
+            dist-models/linelens-models-v7.zip
             dist-models/model-manifest.json
       - name: Publish stable approved channel assets
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: model-channel-v6
-          name: LineLens v6 approved model channel
+          tag_name: model-channel-v7
+          name: LineLens v7 approved model channel
           prerelease: true
           make_latest: false
           files: |
-            dist-models/linelens-models-v6.zip
+            dist-models/linelens-models-v7.zip
             dist-models/model-manifest.json

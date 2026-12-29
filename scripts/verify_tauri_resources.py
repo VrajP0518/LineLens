@@ -16,8 +16,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET_DIR = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "src-tauri" / "target")
-EXPECTED_VERSION = "6.0.0"
-EXPECTED_APP_VERSION = "v6"
+EXPECTED_VERSION = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["version"]
+EXPECTED_APP_VERSION = "v" + EXPECTED_VERSION.removesuffix(".0")
 
 REQUIRED_FILES = [
     "scripts/bootstrap_env.py",
@@ -133,6 +133,10 @@ def verify_msi(installer: Path) -> int:
 
 def verify_release(release: Path, require_msi: bool) -> int:
     installers = sorted((release / "bundle" / "msi").glob("*.msi"))
+    # Local Cargo output can contain older releases alongside the current build.
+    current = [path for path in installers if f"_{EXPECTED_VERSION}_" in path.name]
+    if current:
+        installers = current
     if installers:
         for installer in installers:
             if verify_msi(installer):

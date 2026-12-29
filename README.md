@@ -1,4 +1,4 @@
-# LineLens Sports
+# LineLens Sports v7
 
 LineLens is a desktop sports dashboard with live scores, pregame forecasts, market comparisons and model history.
 
@@ -8,7 +8,9 @@ Home opens with upcoming games. Choose a date, narrow the board by league, and s
 
 ### NBA and NFL win forecasts
 
-Run `npm run app` and open [LineLens locally](http://127.0.0.1:4173). **Refresh forecasts** requests current public ESPN scoreboards without an API key. Run `npm run refresh:forecasts` to rebuild the upcoming scoreboard and nflverse schedule snapshots before a web or desktop build.
+The desktop app fetches the NBA and NFL schedules for today and the next seven days on launch, hourly while open, and when the Eastern calendar day changes. It calculates win estimates locally from public ESPN records. No Python setup, API keys or daily installer downloads are needed. Reopening the app after it was closed catches up automatically. **Refresh forecasts** checks immediately. If a request fails, LineLens keeps eligible picks and retries after five minutes or when the connection returns.
+
+The desktop app also checks the shared data channel on startup and every 15 minutes for new model exports, including MLB and WNBA. Those depend on the scheduled publisher. To develop locally, run `npm run app` and open [LineLens](http://127.0.0.1:4173). Run `npm run refresh:forecasts` to rebuild the upcoming scoreboard and nflverse schedule snapshots before a web or desktop build.
 
 The NBA and NFL boards use an experimental Log5 estimate of the outright winner. For each team we add the same number of wins and losses to its season record (8 each for basketball, 5 each for football). A tie counts as half a win and half a loss. Divide the home team's adjusted win/loss ratio by the away team's, then multiply by the home advantage odds. Equal teams start at 56% for the NBA and 54% for the NFL, or 50% on neutral courts and fields. These are heuristic assumptions. The NFL estimate assumes a decisive result.
 
@@ -65,9 +67,21 @@ Run `npm run tauri:build` followed by `npm run check:tauri:resources -- --requir
 
 For Windows, open the repository’s [Releases](https://github.com/VrajP0518/LineLens/releases) page and choose the newest stable release.
 
-Recommended for most users: the `LineLens_*_x64-setup.exe` installer. It installs the desktop app and creates the normal Windows shortcuts.
+Most users should choose the `LineLens-Sports_*_x64-setup.exe` installer. It installs the desktop app and creates the normal Windows shortcuts.
 
 Use the `.msi` when LineLens is being installed through a managed or enterprise Windows deployment. The source tree and release notes may be newer than a published installer while a release is being prepared.
+
+### Automatic Windows updates
+
+Install v7 once using the same installer type you used previously. LineLens checks the latest stable GitHub release on startup and every six hours while open. It verifies the installer and version against its embedded public key, then restarts after 90 seconds without input. Windows may ask for permission. Open **Settings → Updates → App updates** to check or restart manually. A failed check leaves the installed version usable.
+
+### Publishing a release
+
+1. Before the first release, save the contents of the matching private key as the [repository Actions secret](https://github.com/VrajP0518/LineLens/settings/secrets/actions/new) named `TAURI_SIGNING_PRIVATE_KEY`. The release owner keeps the key in `$HOME\.tauri\LineLens\updater.key`. Keep a secure backup outside Git. Changing the key breaks the update path for existing installs.
+2. Push a commit to `main` with an exact title such as `V7.0`, `V7.1` or `V7.1.1`. Alternatively, push a matching Git tag. Either capitalization of the leading V works. Regular commits and manual workflow runs build test artifacts only.
+3. **Tauri Windows Build** stamps that version in the build checkout, verifies the MSI, signs both installers and publishes the installers, signatures, checksums and `latest.json` together. A release commit creates the tag at that commit. Wait for the workflow to finish before publishing the next version. Use a higher version for each release.
+
+The repo keeps the base v7 version between releases. The installed app gets its exact version from the release build. The shared sports data and reviewed model channels publish separately as prereleases.
 
 ## What to look at first
 
